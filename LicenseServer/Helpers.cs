@@ -889,6 +889,27 @@ namespace LicenseServer
 
             return lsc;
         }
+
+        public static Dictionary<string,string> ProcessCommandLineArgs(string[] args, Action<string> updates)
+        {
+            var result = new Dictionary<string, string>();
+
+            for (int i = 0; i < args.Length; i += 2)
+            {
+                if (args[i].StartsWith("-") && i + 1 < args.Length)
+                {
+                    string key = args[i].Substring(1);
+                    string value = args[i + 1];
+                    result[key] = value;
+                }
+                else
+                {
+                    updates($"Warning: Ignored invalid or incomplete argument pair starting at index {i}");
+                }
+            }
+
+            return result;
+        }
     }
 
     public enum APIMethod
