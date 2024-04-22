@@ -107,6 +107,16 @@ namespace LicenseServer
                 {
                     config = Helpers.ReadConfiguration(envconfigstring, Constants.RSAPubKey);
                 }
+                else if(string.IsNullOrEmpty(ConfigurationFromCryptolens) && args != null)
+                {
+                    var parameters = Helpers.ProcessCommandLineArgs(args, WriteMessage);
+
+                    string configString = "";
+                    if(parameters!= null && parameters.TryGetValue("config", out configString))
+                    {
+                        config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
+                    }
+                }
                 else
                 {
                     config = Helpers.ReadConfiguration(ConfigurationFromCryptolens, Constants.RSAPubKey);
@@ -187,8 +197,6 @@ namespace LicenseServer
             }
             else
             {
-
-
                 try
                 {
                     var config = Newtonsoft.Json.JsonConvert.DeserializeObject<Config>(System.IO.File.ReadAllText((Path.Combine(Directory.GetCurrentDirectory(), "config.json"))));
