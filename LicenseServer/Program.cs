@@ -103,7 +103,10 @@ namespace LicenseServer
 
             var envconfigstring = System.Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
-            if (!string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || !string.IsNullOrEmpty(envconfigstring))
+            var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
+
+            if (!string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || !string.IsNullOrEmpty(envconfigstring) 
+                || arguments != null && arguments.ContainsKey("config"))
             {
                 LicenseServerConfiguration config = null;
 
