@@ -15,9 +15,9 @@ Since v2.12-rc, there are two ways you can configure the server. Either, you can
 ### Using the pre-built license server
 You can use our [pre-built binaries](https://github.com/Cryptolens/license-server/releases) for all use cases (including the **local floating license server** feature or if you have the ability to set environment variables).
 
-When you use the binaries, you can either store the configuration in the config file (as we describe later) or configure the server using environment variables (read more [here](#alternative-ways-to-configure-the-server)). Please keep in mind that the license server will **only read the environment variables** or the **-config command line parameter** if you run it as a service, unless you set `cryptolens_configurationstring` environment variable with the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer).
+When you use the binaries, you can either store the configuration in the config file (as we describe later) or configure the server using environment variables (read more [here](#alternative-ways-to-configure-the-server)). Please keep in mind that the license server will **only read the environment variables** or the **-config command line parameter** if you run it as a service (read more [here](#providing-the-configuration-string-as-command-line-argument)), unless you set `cryptolens_configurationstring` environment variable with the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer).
 
-To sum up:
+To sum up, you can start the server in two ways:
 1. If you choose to use environment variable, you would need to set `cryptolens_configurationstring` to the configuration string.
 2. If you instead want to supply the configuration string as a command line argument, you can start the server using as follows:
 ```
