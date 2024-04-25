@@ -29,7 +29,7 @@ namespace LicenseServer
 {
     class Program
     {
-        public const string versionInfo = "v2.12-rc4 (2024-04-22)" ;
+        public const string versionInfo = "v2.13 (2024-04-25)" ;
 
         public const string ServiceName = "license-server";
 
