@@ -222,6 +222,8 @@ sc queryex license-server
 sc delete  license-server
 ```
 
+> To obtain information about server status, e.g. the IP it is listening or if any errors have occurred, you can use the Windows Event log.
+
 If you need any help, please let us know at support@cryptolens.io.
 
 ### Alternative ways to configure the server
