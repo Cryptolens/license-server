@@ -17,6 +17,13 @@ You can use our [pre-built binaries](https://github.com/Cryptolens/license-serve
 
 When you use the binaries, you can either store the configuration in the config file (as we describe later) or configure the server using environment variables (read more [here](#alternative-ways-to-configure-the-server)). Please keep in mind that the license server will **only read the environment variables** or the **-config command line parameter** if you run it as a service, unless you set `cryptolens_configurationstring` environment variable with the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer).
 
+To sum up:
+1. If you choose to use environment variable, you would need to set `cryptolens_configurationstring` to the configuration string.
+2. If you instead want to supply the configuration string as a command line argument, you can start the server using as follows:
+```
+LicenseSerer.exe -config <the configuration string>
+```
+
 ### Building the server yourself
 If you need the local floating license server and cannot use environment variables as described [here](#alternative-ways-to-configure-the-server), the license server needs to be compiled on your end to create the binaries. All configuration is stored inside the `ConfigurationFromCryptolens` variable in `Program.cs`, which can be created on [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False). In other words, there is no need to provide any arguments when calling the license server or use an external configuration file.
 
@@ -123,7 +130,7 @@ If you want to use [floating licensing](https://help.cryptolens.io/licensing-mod
 
 1. Visit [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver) and copy the "License server configuration" and "RSA Public Key".
 2. When verifying the signature inside your application, please use the RSA Public Key on this page instead of the one you would normally use when your application can access our API. This key will only work with the license server that uses the configuration above.
-3. In the license server project, paste the value of "license server configuration" to `ConfigurationFromCryptolens` variable in `Program.cs`.
+3. In the license server project, paste the value of "license server configuration" to `ConfigurationFromCryptolens` variable in `Program.cs`. In newer versions, you can choose to place the configuration string as an environment variable (`cryptolens_configurationstring`) or by supplying it as a command line argument (**-config**).
 4. Compile the license server in release mode.
 5. In the release folder, create a new folder called "licensefiles".
 6. Visit the [product page](https://app.cryptolens.io/Product) and click on the yellow button next to the license key that belongs to your client (to manage all activations). Now, click on "Download activation file" and put this file into the "licensefiles" folder created earlier.
