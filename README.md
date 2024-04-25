@@ -15,7 +15,7 @@ Since v2.12-rc, there are two ways you can configure the server. Either, you can
 ### Using the pre-built license server
 You can use our [pre-built binaries](https://github.com/Cryptolens/license-server/releases) for all use cases (including the **local floating license server** feature or if you have the ability to set environment variables).
 
-When you use the binaries, you can either store the configuration in the config file (as we describe later) or configure the server using environment variables (read more [here](#alternative-ways-to-configure-the-server)). Please keep in mind that the license server will **only read the environment variables** if you run it as a service, unless you set `cryptolens_configurationstring` environment variable with the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer).
+When you use the binaries, you can either store the configuration in the config file (as we describe later) or configure the server using environment variables (read more [here](#alternative-ways-to-configure-the-server)). Please keep in mind that the license server will **only read the environment variables** or the **-config command line parameter** if you run it as a service, unless you set `cryptolens_configurationstring` environment variable with the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer).
 
 ### Building the server yourself
 If you need the local floating license server and cannot use environment variables as described [here](#alternative-ways-to-configure-the-server), the license server needs to be compiled on your end to create the binaries. All configuration is stored inside the `ConfigurationFromCryptolens` variable in `Program.cs`, which can be created on [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False). In other words, there is no need to provide any arguments when calling the license server or use an external configuration file.
@@ -207,6 +207,8 @@ If you need any help, please let us know at support@cryptolens.io.
 
 ### Alternative ways to configure the server
 
+#### Using environment variables
+
 It is also possible to configure the license server using environment variables. For now, the license server will only read the environment variables in two cases:
 
 1. If the `ConfigurationFromCryptolens` in Program.cs is not null or empty.
@@ -227,3 +229,13 @@ Cryptolens uses the following environment variables:
 | `cryptolens_configurationstring` | An optional parameter that you can use to provide the configuration string that would normally need to be added in the code. The license server will always check for this environment variable at start and it will have priority over command line arguments.|
 
 > **Note**: when running the license server as a service, all paths to files and folders need to be **absolute**.
+
+#### Providing the configuration string as command line argument
+
+Since version v2.13, you can pass on the configuration string as a command line argument, meaning that you can start the server as follows:
+
+```
+dotnet LicenseServer.exe -config <paste configuration string here>
+```
+
+The configuration string can be obtained at [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver).
