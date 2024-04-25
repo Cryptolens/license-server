@@ -207,13 +207,13 @@ Note: the path to the license server needs to be absolute. It's important that y
 Once you have the configuration string, you have three ways that you can start the server:
 
 #### If you have compiled the server yourself
-1. Copy the configuration string that you obtained above into `ConfigurationFromCryptolens` variable and compile.
+1. Copy the configuration string that you obtained above into `ConfigurationFromCryptolens` variable and build the License Server yourself.
 
 #### If you are using the pre-built binaries
 1. Create an environment variable `cryptolens_configurationstring` with the configuration string from above.
-2. Supply the configuration string (from above) as a command line argument when launching LicenseServer.exe, as follows:
+2. Supply the configuration string (from above) as a command line argument when registering LicenseServer.exe as a service, as follows:
 ```
-LicenseServer.exe -config <the configuration string>
+sc create license-server binpath="D:\path\to\licenseserver\LicenseServer.exe -config <the configuration string>" start=auto
 ```
 
 We have tested the license server version that targets .NET Framework 4.6.1.
