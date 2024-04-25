@@ -237,7 +237,6 @@ It is also possible to configure the license server using environment variables.
 
 1. If the `ConfigurationFromCryptolens` in Program.cs is not null or empty.
 2. If license server runs as a service (Windows).
-3. A `-config` command line argument has not been supplied.
 
 For example, if you prefer to use the environment variables, you can set `ConfigurationFromCryptolens` to any string value and then rely on the environment variables. Alternatively, you can create a configuration string at https://app.cryptolens.io/extensions/licenseserver and then set "path to config file" to `USE_ENVIRONMENT_VARIABLES`.
 
