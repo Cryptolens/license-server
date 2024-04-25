@@ -192,7 +192,19 @@ sc create license-server binpath="D:\path\to\licenseserver\LicenseServer.exe" st
 net start license-server
 ```
 
-Note: the path to the license server needs to be absolute. Furthermore, it is important that the `ConfigurationFromCryptolens` variable is not empty and uses your own configuration. The configuration can be obtained on [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver). When creating a new configuration, please set **Activation file folder** to an absolute path. For example, **C:\license-files**. 
+Note: the path to the license server needs to be absolute. It's important that you provide a configuration string that can be obtained at can be obtained on [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver). When creating a new configuration, please set **Activation file folder** to an absolute path. For example, **C:\license-files**. 
+
+Once you have the configuration string, you have three ways that you can start the server:
+
+#### If you have compiled the server yourself
+1. Copy the configuration string that you obtained above into `ConfigurationFromCryptolens` variable and compile.
+
+#### If you are using the pre-built binaries
+1. Create an environment variable `cryptolens_configurationstring` with the configuration string from above.
+2. Supply the configuration string (from above) as a command line argument when launching LicenseServer.exe, as follows:
+```
+LicenseServer.exe -config <the configuration string>
+```
 
 We have tested the license server version that targets .NET Framework 4.6.1.
 
