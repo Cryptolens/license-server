@@ -121,7 +121,7 @@ namespace LicenseServer
                     string configString = "";
                     if(parameters!= null && parameters.TryGetValue("config", out configString))
                     {
-                        config = Helpers.ReadConfiguration( configString, Constants.RSAPubKey);
+                        config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
                     }
                 }
                 else
