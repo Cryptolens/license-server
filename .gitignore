@@ -328,3 +328,7 @@ ASALocalRun/
 
 # MFractors (Xamarin productivity tool) working folder 
 .mfractor/
+
+# Site-provided license server configuration and activation files
+/container/site/
+/container/.env

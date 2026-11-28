@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!LICENSE
+!LicenseServer/
+LicenseServer/**
+!LicenseServer/LicenseServerCore.csproj
+!LicenseServer/*.cs
+!container/
+container/**
+!container/entrypoint.sh

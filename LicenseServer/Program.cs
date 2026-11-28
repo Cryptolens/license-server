@@ -83,7 +83,7 @@ namespace LicenseServer
         public static string ConfigurationFromCryptolens = "";
         static void Main(string[] args)
         {
-            if (!Environment.UserInteractive)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT && !Environment.UserInteractive)
             {
                 using (var service = new Service(args))
                 {
@@ -101,32 +101,47 @@ namespace LicenseServer
         {
             Console.WriteLine($"Cryptolens License Server {versionInfo}\n");
 
-            var envconfigstring = System.Environment.GetEnvironmentVariable("cryptolens_configurationstring");
+            var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
 
-            if (!string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || !string.IsNullOrEmpty(envconfigstring) 
-                || arguments != null && arguments.ContainsKey("config"))
+            if (args.LastOrDefault() == "-config-file")
             {
-                LicenseServerConfiguration config = null;
+                FailStartup("Provide the path to the signed configuration after -config-file.");
+                return;
+            }
 
-                if (string.IsNullOrEmpty(ConfigurationFromCryptolens) && !string.IsNullOrEmpty(envconfigstring))
+            var hasConfigFile = arguments.TryGetValue("config-file", out var configPath);
+            var hasConfigArgument = arguments.TryGetValue("config", out var configArgument);
+            var useEnvironmentConfig = !hasConfigFile && string.IsNullOrEmpty(ConfigurationFromCryptolens) &&
+                !string.IsNullOrEmpty(environmentConfig);
+            var requireSignedConfig = hasConfigFile || useEnvironmentConfig;
+            if (requireSignedConfig || !string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || hasConfigArgument)
+            {
+                var configString = ConfigurationFromCryptolens;
+                if (hasConfigFile)
                 {
-                    config = Helpers.ReadConfiguration(envconfigstring, Constants.RSAPubKey);
-                }
-                else if(string.IsNullOrEmpty(ConfigurationFromCryptolens) && args != null)
-                {
-                    var parameters = Helpers.ProcessCommandLineArgs(args, WriteMessage);
-
-                    string configString = "";
-                    if(parameters!= null && parameters.TryGetValue("config", out configString))
+                    try
                     {
-                        config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
+                        configString = File.ReadAllText(configPath).Trim();
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
+                    {
+                        FailStartup($"Could not read the signed configuration file: {ex.Message}");
+                        return;
                     }
                 }
-                else
+                else if (string.IsNullOrEmpty(configString))
                 {
-                    config = Helpers.ReadConfiguration(ConfigurationFromCryptolens, Constants.RSAPubKey);
+                    configString = useEnvironmentConfig ? environmentConfig : configArgument;
+                }
+
+                var config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
+                if (requireSignedConfig && config == null)
+                {
+                    var source = hasConfigFile ? "The signed configuration file" : "The configuration in cryptolens_configurationstring";
+                    FailStartup($"{source} is empty, invalid, or has an invalid signature. Supply the Configuration Data from the License Server page.");
+                    return;
                 }
 
                 if (config == null)
@@ -155,6 +170,11 @@ namespace LicenseServer
 
                 if (config.ValidUntil < DateTimeOffset.UtcNow)
                 {
+                    if (requireSignedConfig)
+                    {
+                        FailStartup("The signed configuration has expired. Generate new Configuration Data on the License Server page.");
+                        return;
+                    }
                     WriteMessage($"Configuration data is outdated. Please contact the vendor to receive a new version of the license server.");
                     if (runAsService)
                     {
@@ -215,7 +235,7 @@ namespace LicenseServer
 
                 ConfigurationExpires = config.ValidUntil;
 
-                if (!string.IsNullOrWhiteSpace(config.PathToConfigFile))
+                if (!string.IsNullOrWhiteSpace(config.PathToConfigFile) && config.PathToConfigFile != "USE_ENVIRONMENT_VARIABLES")
                 {
                     try 
                     {
@@ -399,6 +419,11 @@ namespace LicenseServer
             }
             catch (Exception ex)
             {
+                if (requireSignedConfig)
+                {
+                    FailStartup($"Could not listen on port {port}: {ex.Message}");
+                    return;
+                }
                 WriteMessage($"Error: Please make sure that the license server runs as an administrator " +
                     $"and that there is no other application that is listening to port {port}.\n\n" +
                     $"Detailed error shown below: {ex.StackTrace.ToString()}");
@@ -463,6 +488,19 @@ namespace LicenseServer
 
             Thread responseThread = new Thread(ResponseThread);
             responseThread.Start(); // start the response thread
+
+            void FailStartup(string message)
+            {
+                Console.Error.WriteLine(message);
+                Environment.ExitCode = 1;
+
+                if (runAsService)
+                {
+                    writeError?.Invoke(message);
+                    // OnStart must fail for the Windows Service Control Manager to report a stopped service.
+                    throw new InvalidOperationException(message);
+                }
+            }
         }
 
         private static void Tm_Elapsed(object sender, System.Timers.ElapsedEventArgs e)

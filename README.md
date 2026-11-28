@@ -9,6 +9,12 @@
 
 ![](example.png)
 
+## Docker
+
+Set `cryptolens_configurationstring` to the signed Configuration Data and run `docker compose up -d` from `container/`. [Docker setup for Windows, macOS and Linux](container/README.md)
+
+The local test archive is at `artifacts/test-only/license-server-2.13-container.3-linux-amd64/license-server-2.13-container.3-linux-amd64.tar.gz`. Release maintainers can generate a signed offline bundle with the [packaging script](container/package.sh).
+
 ## Getting started
 Since v2.12-rc, there are two ways you can configure the server. Either, you can use the [pre-built version](https://github.com/Cryptolens/license-server/releases) of the server or you can use the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False) and build the server yourself.
 
@@ -33,6 +39,9 @@ If you need the local floating license server and cannot use environment variabl
 The license server can be compiled on most operating systems and the process is as follows:
 
 #### Install .NET
+
+> To build all targets in the current checkout, use the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The .NET 6 instructions below apply to older releases.
+
 To install .NET, visit https://dotnet.microsoft.com/en-us/download/dotnet/6.0 and download the SDK (i.e. not the runtime).
 
 #### Configuring the server
