@@ -43,6 +43,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico">
+      <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="..\LICENSE">
       <Pack>True</Pack>
       <PackagePath></PackagePath>

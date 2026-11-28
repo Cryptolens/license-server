@@ -7,8 +7,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 using System.Net;
 using System.Threading;
@@ -104,6 +102,8 @@ namespace LicenseServer
             var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
+            var configurationSource = "Server defaults";
+            DateTimeOffset? signedConfigurationExpiry = null;
 
             if (args.LastOrDefault() == "-config-file")
             {
@@ -121,6 +121,7 @@ namespace LicenseServer
                 var configString = ConfigurationFromCryptolens;
                 if (hasConfigFile)
                 {
+                    configurationSource = "Signed configuration file";
                     try
                     {
                         configString = File.ReadAllText(configPath).Trim();
@@ -134,6 +135,11 @@ namespace LicenseServer
                 else if (string.IsNullOrEmpty(configString))
                 {
                     configString = useEnvironmentConfig ? environmentConfig : configArgument;
+                    configurationSource = useEnvironmentConfig ? "Environment variable (cryptolens_configurationstring)" : "Command line (-config)";
+                }
+                else
+                {
+                    configurationSource = "Embedded configuration";
                 }
 
                 var config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
@@ -154,9 +160,11 @@ namespace LicenseServer
                     }
 
                     config = Helpers.ReadFromEnvironmentVariables(null);
+                    configurationSource = "Environment variables";
                 }
                 else
                 {
+                    signedConfigurationExpiry = config.ValidUntil;
                     if (config.PathToConfigFile == "USE_ENVIRONMENT_VARIABLES")
                     {
                         WriteMessage("Attempting to read environment variables.");
@@ -165,6 +173,7 @@ namespace LicenseServer
                             writeMessage("Attempting to read environment variables.");
                         }
                         config = Helpers.ReadFromEnvironmentVariables(config);
+                        configurationSource += " (environment overrides enabled)";
                     }
                 }
 
@@ -244,6 +253,7 @@ namespace LicenseServer
                         if (configData.Port != 0)
                         {
                             port = configData.Port;
+                            configurationSource += " (port from settings file)";
                             WriteMessage($"Port changed to {port}.");
                             if (runAsService)
                             {
@@ -284,6 +294,7 @@ namespace LicenseServer
 
                     if (config != null)
                     {
+                        configurationSource = "Local settings file (config.json)";
                         cacheLength = config.CacheLength;
                         WriteMessage($"Cache length set to {cacheLength}");
                         port = config.Port;
@@ -303,6 +314,7 @@ namespace LicenseServer
                 }
                 catch (Exception ex3)
                 {
+                    configurationSource = "Command line";
                     if (args.Length == 4)
                     {
                         port = Convert.ToInt32(args[0]);
@@ -334,6 +346,7 @@ namespace LicenseServer
                     }
                     else
                     {
+                        configurationSource = args.Length == 4 ? "Command line and interactive settings" : "Interactive settings";
                         Console.WriteLine("\nPlease enter the port on which the server will run (default is 8080):");
 
                         try
@@ -486,7 +499,7 @@ namespace LicenseServer
                 tm.Enabled = true;
             }
 
-            Thread responseThread = new Thread(ResponseThread);
+            Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry));
             responseThread.Start(); // start the response thread
 
             void FailStartup(string message)
@@ -527,7 +540,7 @@ namespace LicenseServer
             }
         }
 
-        static void ResponseThread()
+        static void ResponseThread(string configurationSource, DateTimeOffset? signedConfigurationExpiry)
         {
             while (true)
             {
@@ -600,74 +613,9 @@ namespace LicenseServer
 
                         }
                     }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/stats"))
+                    else if (!ServerPages.TryServeAsset(context))
                     {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-                        Helpers.HTMLResponse("Stats", $"<table border=1><tr><th>Property</th><th>Value</th></tr>" +
-                            $"<tr><td>Licenses in cache</td><td>{licenseCache.Keys.Count}</td></tr>" +
-                            $"<tr><td>Number of licenses (floating offline)</td><td>{activatedMachinesFloating.Keys.Count}</td></tr>" +
-                            $"<tr><td>Number of machines (floating offline)</td><td>{totalFloatingMachines}</td></tr></table>", context);
-                        WriteMessage("Web dashboard served successfully.");
-                    }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/licenses"))
-                    {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-
-                        var sb = new StringBuilder();
-                        sb.Append("<p>The following licenses are cached by the license server.</p>");
-                        sb.Append("<table border=1 style='border-style:groove;'><tr><th>License</th><th>Operations</th></tr>");
-                        foreach (var license in licenseCache)
-                        {
-                            sb.Append($"<tr><td>{license.Key.Key}</td><td></td></tr>");
-                        }
-                        sb.Append("</table>");
-                        
-                        Helpers.HTMLResponse("Stats", sb.ToString(), context);
-                        WriteMessage("Web dashboard served successfully.");
-                    }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/report/floatingusage"))
-                    {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-
-                        string product = context.Request.QueryString.Get("productId");
-                        string key = context.Request.QueryString.Get("license");
-
-                        int productId = -1;
-                        int.TryParse(product, out productId);
-
-                        int maxNoOfMachines = 0;
-
-                        LAResult res = null;
-
-                        if(!licenseCache.TryGetValue(new LAKey() { Key = key, ProductId = productId, SignMethod = 1 }, out res))
-                        {
-                            licenseCache.TryGetValue(new LAKey() { Key = key, ProductId = productId, SignMethod = 0 }, out res);
-                        }
-
-                        if(res != null)
-                        {
-                            maxNoOfMachines = res.LicenseKey.MaxNoOfMachines;
-                        }
-                        
-                        var sb = new StringBuilder();
-                        sb.Append("<p>The following licenses are cached by the license server.</p>");
-
-                        sb.Append(AnalyticsMethods.SummaryAuditFloating(productId, key, "", maxNoOfMachines));
-                       
-
-                        Helpers.HTMLResponse("Stats", sb.ToString(), context);
-                        WriteMessage("Web dashboard served successfully.");
-                    }
-                    else
-                    {
-                        byte[] responseArray = Encoding.UTF8.GetBytes($"<html><head><title>Cryptolens License Server {versionInfo} -- port {port}</title></head>" +
-                        $"<body><p>Welcome to the <strong>Cryptolens License Server {versionInfo}</strong> -- port {port}! If you see this message, it means " +
-                        "everything is working properly.</em></p><p>" +
-                        "If you can find its documentation <a href='https://github.com/cryptolens/license-server'>here</a>." +
-                        "</p></body></html>");
-                        context.Response.OutputStream.Write(responseArray, 0, responseArray.Length); 
-                        context.Response.KeepAlive = false; 
-                        context.Response.Close();
+                        ServerPages.Serve(context, configurationSource, signedConfigurationExpiry);
                         WriteMessage("Web dashboard served successfully.");
                     }
                 }

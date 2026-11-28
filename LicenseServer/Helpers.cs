@@ -602,8 +602,8 @@ namespace LicenseServer
 
         public static void HTMLResponse(string title, string body, HttpListenerContext context)
         {
-            ReturnResponse($"<html><head><title>{title}</title></head>" +
-                        $"<body>{body}</body></html>", context);
+            ServerPages.WriteHtmlPage(context.Response, title, body);
+            context.Response.Close();
         }
 
         public static APIMethod GetAPIMethod(string path)

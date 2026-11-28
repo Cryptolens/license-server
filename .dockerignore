@@ -5,6 +5,12 @@
 LicenseServer/**
 !LicenseServer/LicenseServerCore.csproj
 !LicenseServer/*.cs
+!LicenseServer/Web/
+!LicenseServer/Web/layout.html
+!LicenseServer/Web/server.css
+!LicenseServer/Web/DevolensFullLogo.svg
+!LicenseServer/Web/DevolensCircleLogo.svg
+!LicenseServer/Web/favicon.ico
 !container/
 container/**
 !container/entrypoint.sh

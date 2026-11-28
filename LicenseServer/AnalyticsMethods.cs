@@ -3,8 +3,7 @@ using SKM.V3.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.Xml.Linq;
 
 namespace LicenseServer
 {
@@ -14,27 +13,8 @@ namespace LicenseServer
 
         public static string SummaryAuditFloating(int productId, string licenseKey, string token, int maxNoOfMachines)
         {
-            // This token should have GetKey and GetWebAPILog permission.
-            
-            // We need to set 3 things: the product (5693), the license, the token and the time window (e.g., 24 hours back in time)
-            var res = GetAuditLog(productId, licenseKey, token, 24, maxNoOfMachines);
-
-            var sb = new StringBuilder();
-            
-            sb.Append("Max number of machines: " + res.MaxNoOfMachines);
-            sb.Append("<br>");
-            sb.Append($"At this point, {res.MaxNoOfMachines - res.UsedFloatingLicenses} seats are available.");
-            sb.Append("<br>");
-            sb.Append("Displaying history of events 24 h back in time.");
-            sb.Append("<br>");
-
-            foreach (var log in res.Logs)
-            {
-                sb.Append(log.Time + "\t" + log.Action + "\t" + log.FreeSeatsRemaining + "\t" + log.MachineId);
-                sb.Append("<br>");
-            }
-
-            return sb.ToString();
+            var report = GetAuditLog(productId, licenseKey, token, 24, maxNoOfMachines);
+            return ServerPages.FloatingUsageSummary(report).ToString(SaveOptions.DisableFormatting);
         }
 
         public static AuditLog GetAuditLog(int productId, string licenseKey, string token, int hours, int maxNoOfMachines)
@@ -62,6 +42,11 @@ namespace LicenseServer
                     OrderBy = "Time descending",
                     States = new List<short> { 2014, 2015, 6011 }
                 });
+
+                if (res2?.Logs == null || res2.Result == ResultType.Error)
+                {
+                    throw new InvalidOperationException("The online audit log is unavailable.");
+                }
 
                 if (res2.Logs.Count == 0 || res2.Logs.First().Time < period.AddSeconds(-maxFloatingInterval).ToUnixTimeSeconds())
                 {

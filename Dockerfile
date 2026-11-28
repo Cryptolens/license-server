@@ -3,6 +3,7 @@ WORKDIR /src
 COPY LicenseServer/LicenseServerCore.csproj LicenseServer/
 RUN dotnet restore LicenseServer/LicenseServerCore.csproj -p:TargetFrameworks=net10.0
 COPY LicenseServer/*.cs LicenseServer/
+COPY LicenseServer/Web/ LicenseServer/Web/
 RUN dotnet publish LicenseServer/LicenseServerCore.csproj -c Release -f net10.0 --no-restore \
     -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false -p:UseAppHost=false -o /out
 
