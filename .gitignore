@@ -330,5 +330,7 @@ ASALocalRun/
 .mfractor/
 
 # Site-provided license server configuration and activation files
+license-service.sqlite
+license-service.sqlite-*
 /container/site/
 /container/.env

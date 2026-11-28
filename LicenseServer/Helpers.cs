@@ -26,7 +26,7 @@ namespace LicenseServer
 {
     public class Helpers
     {
-        public static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating, APIMethod method = APIMethod.Unknown)
+        public static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, FloatingLeaseStore floatingLeases, APIMethod method = APIMethod.Unknown)
         {
             string bodyParams = System.Text.Encoding.Default.GetString(stream);
             var nvc = HttpUtility.ParseQueryString(bodyParams);
@@ -78,57 +78,44 @@ namespace LicenseServer
                     return $"Could not find the license file for '{licenseKey}' to continue with the floating activation.";
                 }
 
-                if(result.LicenseKey.MaxNoOfMachines > 0 || method == APIMethod.GetKey)
+                if (method == APIMethod.GetKey)
                 {
-                    var activationData = new ConcurrentDictionary<string, ActivationData>();
-                    activatedMachinesFloating.TryGetValue(key, out activationData);
+                    var activeMachines = floatingLeases.GetActive(productId, licenseKey);
+                    FloatingResult(result, null, null, context, 1, activeMachines);
+                    return $"Floating license {licenseKey} returned successfully using a GetKey request. The data from the local license server is used.";
+                }
 
-                    if(activationData == null)
+                var endpoint = context.Request.RemoteEndPoint.ToString();
+                if (result.LicenseKey.MaxNoOfMachines > 0)
+                {
+                    if (machineCode == null)
                     {
-                        activationData = activatedMachinesFloating.AddOrUpdate(key, x =>  new ConcurrentDictionary<string, ActivationData>(), (x, y) => y);
+                        ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "MachineCode is required for a floating seat." }), context);
+                        return "A floating activation was missing its machine code.";
                     }
 
-                    if (method == APIMethod.GetKey)
-                    {
-                        FloatingResult(result, null, null, context, 1, activationData.Values.Where(x => x.FloatingExpires > DateTime.UtcNow).Select(x => new ActivationData { Time = x.Time, FloatingExpires = x.FloatingExpires, FriendlyName = x.FriendlyName, IP = x.IP, Mid = x.Mid }).ToList());
-                        return $"Floating license {licenseKey} returned successfully using a GetKey request. The data from the local license server is used.";
-                    }
+                    var response = floatingLeases.TryGrant(productId, licenseKey, machineCode, friendlyName,
+                        endpoint, floatingTimeInterval, result.LicenseKey.MaxNoOfMachines,
+                        activation => SignFloatingResponse(result, activation, machineCode, null));
 
-                    var activation = new ActivationData();
-
-                    activationData.TryGetValue(machineCode, out activation);
-
-                    if(activation != null && activation.FloatingExpires >  DateTime.UtcNow)
-                    {
-                        activation.FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval);
-                        activation.FriendlyName = friendlyName;
-                        activation.IP = context.Request.RemoteEndPoint.ToString();
-                        FloatingResult(result, activation, machineCode, context);
-                        return $"Floating license {licenseKey} returned successfully.";
-                    }
-                    else if(activationData.Count(x=> x.Value.FloatingExpires > DateTime.UtcNow) < result.LicenseKey.MaxNoOfMachines)
-                    {
-                        activation = activationData.AddOrUpdate(machineCode, x=> new ActivationData { Mid = machineCode, Time = DateTime.UtcNow, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString() }, (x,y) => new ActivationData { Mid = machineCode, Time = y.Time, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString() });
-
-                        FloatingResult(result, activation, machineCode, context);
-                        return $"Floating license {licenseKey} returned successfully.";
-                    }
-                    else
+                    if (response == null)
                     {
                         var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Cannot activate the new device as the limit has been reached." });
                         ReturnResponse(error, context);
                         return $"The limit of the number of concurrent devices for '{licenseKey}' was reached. Activation failed.";
                     }
 
-                    // return new license
+                    ReturnResponse(response, context);
                 }
                 else
                 {
-                    var activation = new ActivationData { Mid = machineCode, FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString(), Time = DateTime.UtcNow, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval) };
+                    // Unlimited licenses issue a signed response without reserving a seat.
+                    var now = DateTime.UtcNow;
+                    var activation = new ActivationData { Mid = machineCode, Time = now, FloatingExpires = now.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = endpoint };
                     FloatingResult(result, activation, machineCode, context);
-                    return $"Floating license {licenseKey} returned successfully.";
                 }
 
+                return $"Floating license {licenseKey} returned successfully.";
             }
             else if (licenseCache.TryGetValue(key, out result) && (method == APIMethod.GetKey || result?.LicenseKey?.ActivatedMachines.Any(x=> x.Mid == machineCode) == true) && cacheLength > 0)
             {
@@ -270,79 +257,74 @@ namespace LicenseServer
         {
             if (signmetod == 1)
             {
-                var licenseKeyToReturn = new LicenseKeyPI { };
-
-                if (activations != null)
-                {
-                    licenseKeyToReturn.ActivatedMachines = activations.Select(x => new ActivationDataPIV3 {  FriendlyName = x.FriendlyName, IP = x.IP, Time = ToUnixTimestamp(x.Time.Value), Mid = $"floating:{x.Mid}", FloatingExpires = ToUnixTimestamp(x.FloatingExpires.Value)}).ToList();
-                }
-                else
-                {
-                    licenseKeyToReturn.ActivatedMachines = new List<ActivationDataPIV3>() { new ActivationDataPIV3 { Mid = $"floating:{machineCode}", Time =
-                          ToUnixTimestamp(activation.Time.Value), FriendlyName = activation.FriendlyName, IP = activation.IP, FloatingExpires = ToUnixTimestamp(activation.FloatingExpires.Value)  } };
-                }
-
-                licenseKeyToReturn.Block = result.LicenseKey.Block;
-                licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
-                licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
-
-                if (licenseKeyToReturn != null && result.LicenseKey.Customer != null)
-                {
-                    licenseKeyToReturn.Customer = new CustomerPI { CompanyName = result.LicenseKey.Customer.CompanyName, Created = ToUnixTimestamp(result.LicenseKey.Customer.Created), Email = result.LicenseKey.Customer.Email, Id = result.LicenseKey.Customer.Id, Name = result.LicenseKey.Customer.Name };
-                }
-
-                licenseKeyToReturn.DataObjects = result.LicenseKey.DataObjects;
-                licenseKeyToReturn.F1 = result.LicenseKey.F1;
-                licenseKeyToReturn.F2 = result.LicenseKey.F2;
-                licenseKeyToReturn.F3 = result.LicenseKey.F3;
-                licenseKeyToReturn.F4 = result.LicenseKey.F4;
-                licenseKeyToReturn.F5 = result.LicenseKey.F5;
-                licenseKeyToReturn.F6 = result.LicenseKey.F6;
-                licenseKeyToReturn.F7 = result.LicenseKey.F7;
-                licenseKeyToReturn.F8 = result.LicenseKey.F8;
-
-                licenseKeyToReturn.GlobalId = result.LicenseKey.GlobalId;
-                licenseKeyToReturn.MaxNoOfMachines = result.LicenseKey.MaxNoOfMachines;
-                licenseKeyToReturn.ID = result.LicenseKey.ID;
-                licenseKeyToReturn.Key = result.LicenseKey.Key;
-
-                licenseKeyToReturn.Notes = result.LicenseKey.Notes;
-                licenseKeyToReturn.Period = result.LicenseKey.Period;
-                licenseKeyToReturn.TrialActivation = result.LicenseKey.TrialActivation;
-                licenseKeyToReturn.ProductId = result.LicenseKey.ProductId;
-                licenseKeyToReturn.SignDate = ToUnixTimestamp(DateTime.UtcNow);
-
-                var data = Newtonsoft.Json.JsonConvert.SerializeObject(licenseKeyToReturn);
-
-                var signature = "";
-
-                byte[] dataSign = System.Text.UTF8Encoding.UTF8.GetBytes(data);
-
-                System.Security.Cryptography.RSACryptoServiceProvider rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048);
-
-                rsa.FromXmlString(Program.RSAServerKey);
-
-                byte[] signedData = rsa.SignData(dataSign, "SHA256");
-                signature = Convert.ToBase64String(signedData);
-
-                var result2 = Newtonsoft.Json.JsonConvert.SerializeObject(new RawResponse
-                {
-                    LicenseKey = Convert.ToBase64String(dataSign),
-                    Signature = signature,
-                    Message = "",
-                    Result = ResultType.Success
-                });
-
-                ReturnResponse(result2, context);
-            }
-            else
-            {
-
-
+                ReturnResponse(SignFloatingResponse(result, activation, machineCode, activations), context);
             }
         }
 
-        public static string ProcessDeactivateRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method, ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating)
+        private static string SignFloatingResponse(LAResult result, ActivationData activation, string machineCode, List<ActivationData> activations)
+        {
+            var licenseKeyToReturn = new LicenseKeyPI { };
+
+            if (activations != null)
+            {
+                licenseKeyToReturn.ActivatedMachines = activations.Select(x => new ActivationDataPIV3 {  FriendlyName = x.FriendlyName, IP = x.IP, Time = ToUnixTimestamp(x.Time.Value), Mid = $"floating:{x.Mid}", FloatingExpires = ToUnixTimestamp(x.FloatingExpires.Value)}).ToList();
+            }
+            else
+            {
+                licenseKeyToReturn.ActivatedMachines = new List<ActivationDataPIV3>() { new ActivationDataPIV3 { Mid = $"floating:{machineCode}", Time =
+                      ToUnixTimestamp(activation.Time.Value), FriendlyName = activation.FriendlyName, IP = activation.IP, FloatingExpires = ToUnixTimestamp(activation.FloatingExpires.Value)  } };
+            }
+
+            licenseKeyToReturn.Block = result.LicenseKey.Block;
+            licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
+            licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
+
+            if (result.LicenseKey.Customer != null)
+            {
+                licenseKeyToReturn.Customer = new CustomerPI { CompanyName = result.LicenseKey.Customer.CompanyName, Created = ToUnixTimestamp(result.LicenseKey.Customer.Created), Email = result.LicenseKey.Customer.Email, Id = result.LicenseKey.Customer.Id, Name = result.LicenseKey.Customer.Name };
+            }
+
+            licenseKeyToReturn.DataObjects = result.LicenseKey.DataObjects;
+            licenseKeyToReturn.F1 = result.LicenseKey.F1;
+            licenseKeyToReturn.F2 = result.LicenseKey.F2;
+            licenseKeyToReturn.F3 = result.LicenseKey.F3;
+            licenseKeyToReturn.F4 = result.LicenseKey.F4;
+            licenseKeyToReturn.F5 = result.LicenseKey.F5;
+            licenseKeyToReturn.F6 = result.LicenseKey.F6;
+            licenseKeyToReturn.F7 = result.LicenseKey.F7;
+            licenseKeyToReturn.F8 = result.LicenseKey.F8;
+
+            licenseKeyToReturn.GlobalId = result.LicenseKey.GlobalId;
+            licenseKeyToReturn.MaxNoOfMachines = result.LicenseKey.MaxNoOfMachines;
+            licenseKeyToReturn.ID = result.LicenseKey.ID;
+            licenseKeyToReturn.Key = result.LicenseKey.Key;
+
+            licenseKeyToReturn.Notes = result.LicenseKey.Notes;
+            licenseKeyToReturn.Period = result.LicenseKey.Period;
+            licenseKeyToReturn.TrialActivation = result.LicenseKey.TrialActivation;
+            licenseKeyToReturn.ProductId = result.LicenseKey.ProductId;
+            licenseKeyToReturn.SignDate = ToUnixTimestamp(DateTime.UtcNow);
+
+            var data = Newtonsoft.Json.JsonConvert.SerializeObject(licenseKeyToReturn);
+
+            byte[] dataSign = Encoding.UTF8.GetBytes(data);
+            string signature;
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048))
+            {
+                rsa.FromXmlString(Program.RSAServerKey);
+                signature = Convert.ToBase64String(rsa.SignData(dataSign, "SHA256"));
+            }
+
+            return Newtonsoft.Json.JsonConvert.SerializeObject(new RawResponse
+            {
+                LicenseKey = Convert.ToBase64String(dataSign),
+                Signature = signature,
+                Message = "",
+                Result = ResultType.Success
+            });
+        }
+
+        public static string ProcessDeactivateRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method, FloatingLeaseStore floatingLeases)
         {
             string bodyParams = System.Text.Encoding.Default.GetString(stream);
             var nvc = HttpUtility.ParseQueryString(bodyParams);
@@ -359,29 +341,11 @@ namespace LicenseServer
 
             if (floatingOption)
             {
-                var key = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 1 };
-                var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 0 };
-
-                var machine = new ConcurrentDictionary<string, ActivationData>();
-                if (!activatedMachinesFloating.TryGetValue(key, out machine))
-                {
-                    activatedMachinesFloating.TryGetValue(keyAlt, out machine);
-                }
-
-                if (machine == null)
-                {
-                    ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Success }), context);
-                    return $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated earlier or never activated.";
-                }
-                else
-                {
-                    var actData = new ActivationData();
-                    machine.TryRemove(machineCode, out actData);
-                }
-
+                var released = floatingLeases.Release(productId, licenseKey, machineCode);
                 ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Success }), context);
-                return $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated successfully.";
-
+                return released
+                    ? $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated successfully."
+                    : $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated earlier or never activated.";
             }
             else
             {
@@ -594,9 +558,9 @@ namespace LicenseServer
         public static void ReturnResponse(string response, HttpListenerContext context)
         {
             var output = System.Text.Encoding.UTF8.GetBytes(response);
-            context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.ContentType = "application/json";
             context.Response.KeepAlive = false;
+            context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.Close();
         }
 

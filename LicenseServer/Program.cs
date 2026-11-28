@@ -15,6 +15,7 @@ using System.Web;
 using System.Net.Sockets;
 
 using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
 
 using SKM.V3;
 using SKM.V3.Models;
@@ -65,7 +66,7 @@ namespace LicenseServer
         public static int port = 8080;
         public static Dictionary<LAKey, LAResult> licenseCache = new Dictionary<LAKey, LAResult>();
         public static ConcurrentDictionary<LAKey, string> keysToUpdate = new ConcurrentDictionary<LAKey, string>();
-        public static ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating = new ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>>();
+        internal static FloatingLeaseStore FloatingLeases { get; private set; }
         public static ConcurrentDictionary<DOKey, int> DOOperations = new ConcurrentDictionary<DOKey, int>();
         public static int cacheLength = 0;
         public static bool attemptToRefresh = true;
@@ -417,6 +418,21 @@ namespace LicenseServer
                 }
             }
 
+            if (localFloatingServer)
+            {
+                try
+                {
+                    var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
+                        ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
+                    FloatingLeases = new FloatingLeaseStore(ServerDatabase.PreparePath(dataDirectory));
+                }
+                catch (Exception ex)
+                {
+                    FailStartup($"Could not open the license server database: {ex.GetBaseException().Message}");
+                    return;
+                }
+            }
+
             // inspired by https://www.codeproject.com/Tips/485182/%2FTips%2F485182%2FCreate-a-local-server-in-Csharp.
 
             try
@@ -491,14 +507,6 @@ namespace LicenseServer
                 tm.Enabled = true;
             }
 
-            if(localFloatingServer)
-            {
-                var tm = new System.Timers.Timer(10000);
-                tm.Elapsed += FloatingMachineCleaner;
-                tm.AutoReset = true;
-                tm.Enabled = true;
-            }
-
             Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry));
             responseThread.Start(); // start the response thread
 
@@ -524,20 +532,6 @@ namespace LicenseServer
         private static void DOSaver(object sender, System.Timers.ElapsedEventArgs e)
         {
             Helpers.SaveDOLogToFile();
-        }
-
-        private static void FloatingMachineCleaner(object sender, System.Timers.ElapsedEventArgs e)
-        {
-            foreach (var key in activatedMachinesFloating.Keys)
-            {
-                var expiredMachines = activatedMachinesFloating[key].Where(x => x.Value.FloatingExpires < DateTime.UtcNow).Select(x => x.Value.Mid); 
-                
-                foreach (var machine in expiredMachines)
-                {
-                    ActivationData actData = null;
-                    activatedMachinesFloating[key].TryRemove(machine, out actData);
-                }
-            }
         }
 
         static void ResponseThread(string configurationSource, DateTimeOffset? signedConfigurationExpiry)
@@ -576,7 +570,7 @@ namespace LicenseServer
 
                             if (method == APIMethod.Activate || method == APIMethod.GetKey) 
                             {
-                                var activateResponse = Helpers.ProcessActivateRequest(originalStream, licenseCache, cacheLength, newRequest, context, keysToUpdate, attemptToRefresh, localFloatingServer, activatedMachinesFloating, method);
+                                var activateResponse = Helpers.ProcessActivateRequest(originalStream, licenseCache, cacheLength, newRequest, context, keysToUpdate, attemptToRefresh, localFloatingServer, FloatingLeases, method);
 
                                 if (activateResponse != null)
                                 {
@@ -585,7 +579,7 @@ namespace LicenseServer
                             }
                             else if(method == APIMethod.Deactivate && localFloatingServer)
                             {
-                                WriteMessage(Helpers.ProcessDeactivateRequest(originalStream, newRequest, context, method, activatedMachinesFloating));
+                                WriteMessage(Helpers.ProcessDeactivateRequest(originalStream, newRequest, context, method, FloatingLeases));
                             }
                             else if(method == APIMethod.IncrementIntValueToKey ||
                                     method == APIMethod.DecrementIntValueToKey)
@@ -617,6 +611,20 @@ namespace LicenseServer
                     {
                         ServerPages.Serve(context, configurationSource, signedConfigurationExpiry);
                         WriteMessage("Web dashboard served successfully.");
+                    }
+                }
+                catch (SqliteException ex)
+                {
+                    WriteMessage($"Floating lease database error: {ex.Message}");
+                    const string message = "The floating lease database is unavailable. Retry the request.";
+                    context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                    if (context.Request.Url.OriginalString.Contains("/api/"))
+                    {
+                        Helpers.ReturnResponse(Newtonsoft.Json.JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = message }), context);
+                    }
+                    else
+                    {
+                        ServerPages.WriteHtmlPage(context.Response, "Statistics", "<p>" + message + "</p>");
                     }
                 }
                 catch(Exception ex)

@@ -165,6 +165,8 @@ If you need to deactivate machine earlier, you can use the Deactivate method wit
 var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "key", MachineCode = "machine", LicenseServerUrl = "http://192.168.0.2:8080", Floating = true });
 ```
 
+The server stores limited floating seats in the `floating_leases` table of `license-service.sqlite` under the configured cache folder, or its working directory by default. Restarts preserve the existing expiry. The server needs write access to that folder. When upgrading from an in-memory version, allow its outstanding leases to expire before issuing new seats.
+
 To obtain the list of all activated floating machines, you can use the GetKey call:
 
 ```cs

@@ -46,10 +46,17 @@ namespace LicenseServer
 
             if (path.StartsWith("/stats", StringComparison.OrdinalIgnoreCase))
             {
+                long licenses = 0;
+                long machines = 0;
+                if (Program.localFloatingServer)
+                {
+                    Program.FloatingLeases.GetActiveCounts(out licenses, out machines);
+                }
+
                 var counts = new XElement("dl", new XAttribute("class", "metrics"),
                     Field("Licenses in cache", Program.licenseCache.Count),
-                    Field("Offline floating licenses", Program.activatedMachinesFloating.Count),
-                    Field("Offline floating machines", Program.activatedMachinesFloating.Values.Sum(machines => machines.Count)));
+                    Field("Offline floating licenses", licenses),
+                    Field("Offline floating machines", machines));
 
                 WritePage(response, "/stats", "Statistics", Panel(null, counts));
             }
