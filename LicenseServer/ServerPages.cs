@@ -190,7 +190,7 @@ namespace LicenseServer
                     activePath == path ? new XAttribute("aria-current", "page") : null, label);
             }
 
-            var navigation = new[] { Link("/", "Overview"), Link("/stats", "Statistics"), Link("/licenses", "Licenses") };
+            var navigation = new[] { Link("/", "Overview"), Link("/stats", "Statistics"), Link("/licenses", "Cached Licenses") };
             var html = string.Format(CultureInfo.InvariantCulture, Layout, WebUtility.HtmlEncode(title),
                 string.Concat(navigation.Select(link => link.ToString(SaveOptions.DisableFormatting))), bodyHtml);
 
