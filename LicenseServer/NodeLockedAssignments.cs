@@ -122,7 +122,7 @@ namespace LicenseServer
                             VALUES($product,$key,$id,$assigned,$name)";
                         if (command.ExecuteNonQuery() != 0)
                             ActivityLog.Write(transaction, new ActivityEvent("AssignSeat", key, ValidId(device.Mid) ? device.Mid : null)
-                                { Source = "signedFile", Action = "importAssignment" }, "success");
+                                { Source = "signedFile" }, KeyLogStates.Success);
                     }
                 }
                 return null;
@@ -185,13 +185,13 @@ namespace LicenseServer
                     entry.SuccessState = KeyLogStates.ExistingMachine;
                     ActivityLog.Commit(transaction, entry);
                 }
-                else { transaction.Commit(); activity.TryRecord(entry, "success"); }
+                else { transaction.Commit(); activity.TryRecord(entry, KeyLogStates.Success); }
                 return response;
 
                 string Reject(string message)
                 {
-                    if (getKey) { transaction.Commit(); activity.TryRecord(entry, "denied"); }
-                    else ActivityLog.Commit(transaction, entry, "denied");
+                    if (getKey) { transaction.Commit(); activity.TryRecord(entry, KeyLogStates.Denied); }
+                    else ActivityLog.Commit(transaction, entry, KeyLogStates.Denied);
                     return Helpers.ErrorResponse(message);
                 }
             }
@@ -318,7 +318,7 @@ namespace LicenseServer
         {
             var entry = new ActivityEvent(release ? "RemoveAssignment" : "AssignSeat", key, ValidId(id) ? id : null);
             var error = Change(key, id, release, friendlyName, entry);
-            if (!entry.Recorded) activity.TryRecord(entry, error == null ? "success" : "denied");
+            if (!entry.Recorded) activity.TryRecord(entry, error == null ? KeyLogStates.Success : KeyLogStates.Denied);
             return error;
         }
 

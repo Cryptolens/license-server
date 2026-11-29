@@ -85,7 +85,7 @@ namespace LicenseServer
                     BindKey(command, key);
                     command.CommandText = "UPDATE local_license_files SET folder_signed_at=NULL, folder_path=NULL WHERE product_id=$product AND license_key=$key";
                     command.ExecuteNonQuery();
-                    ActivityLog.Write(transaction, new ActivityEvent("RemoveLicense", key) { Source = "folder" }, "success");
+                    ActivityLog.Write(transaction, new ActivityEvent("RemoveLicense", key) { Source = "folder" }, KeyLogStates.Success);
                 }
                 foreach (var pair in folderEntries)
                 {
@@ -98,7 +98,7 @@ namespace LicenseServer
                         ON CONFLICT(product_id,license_key) DO UPDATE SET folder_signed_at=excluded.folder_signed_at,folder_path=excluded.folder_path
                         WHERE folder_signed_at IS NOT excluded.folder_signed_at OR folder_path IS NOT excluded.folder_path";
                     if (command.ExecuteNonQuery() != 0)
-                        ActivityLog.Write(transaction, new ActivityEvent("ImportLicense", key) { Source = "folder" }, "success");
+                        ActivityLog.Write(transaction, new ActivityEvent("ImportLicense", key) { Source = "folder" }, KeyLogStates.Success);
                     UsageCounters.Seed(transaction, key, entry);
                 }
                 transaction.Commit();
@@ -190,7 +190,7 @@ namespace LicenseServer
         internal string Import(string filename, byte[] bytes)
         {
             var error = ImportFile(filename, bytes, out var key);
-            if (error != null) activity.TryRecord(new ActivityEvent("ImportLicense", key), "denied");
+            if (error != null) activity.TryRecord(new ActivityEvent("ImportLicense", key), KeyLogStates.Denied);
             return error;
         }
 
@@ -264,7 +264,7 @@ namespace LicenseServer
                 command.CommandText = @"UPDATE local_license_files SET filename=NULL,content=NULL,signed_at=NULL
                     WHERE product_id=$product AND license_key=$key AND content IS NOT NULL";
                 var removed = command.ExecuteNonQuery() != 0;
-                ActivityLog.Commit(transaction, new ActivityEvent("RemoveLicense", key), removed ? "success" : "denied");
+                ActivityLog.Commit(transaction, new ActivityEvent("RemoveLicense", key), removed ? KeyLogStates.Success : KeyLogStates.Denied);
                 if (!removed) return "Only a license imported through this page can be removed here.";
             }
 

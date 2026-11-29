@@ -206,12 +206,11 @@ namespace LicenseServer
                     var now = DateTime.UtcNow;
                     var activation = new ActivationData { Mid = machineCode, Time = now, FloatingExpires = now.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = endpoint };
                     activity.LeaseExpiry = ToUnixTimestamp(activation.FloatingExpires.Value);
-                    activity.IsOverdraft = false;
                     activity.SuccessState = KeyLogStates.Activation;
                     Reply(SignFloatingResponse(result, activation, machineCode, null));
                 }
 
-                return activity.Action == "licenseValidation" ? $"The floating activation for '{licenseKey}' failed license validation."
+                return activity.LicenseValidationFailed ? $"The floating activation for '{licenseKey}' failed license validation."
                     : $"Floating license {licenseKey} returned successfully.";
             }
             else if (managedFile)
@@ -245,7 +244,7 @@ namespace LicenseServer
                     { 
                         if(ts.Days >= cacheLength)
                         {
-                            Program.Activity?.TryRecord(activity, "error");
+                            Program.Activity?.TryRecord(activity, KeyLogStates.Error);
                             Reply(ErrorResponse("The hosted server could not refresh the expired cached license."));
                             if(method == APIMethod.GetKey)
                                 return $"Could not retrieve an updated license '{licenseKey}'.";
@@ -312,7 +311,7 @@ namespace LicenseServer
                     {
                         var output = ReadToByteArray(ex.Response.GetResponseStream());
 
-                        Program.Activity?.TryRecord(activity, ActivityLog.ResponseOutcome(Encoding.UTF8.GetString(output)));
+                        Program.Activity?.TryRecord(activity, ActivityLog.ResponseState(Encoding.UTF8.GetString(output)));
                         context.Response.OutputStream.Write(output, 0, output.Length);
                         context.Response.KeepAlive = false;
                         context.Response.Close();
@@ -671,12 +670,12 @@ namespace LicenseServer
             var response = Encoding.UTF8.GetString(output);
             if (activity != null)
             {
-                var outcome = ActivityLog.ResponseOutcome(response);
-                if (activity.Operation == "Activate" && outcome == "success" && !string.IsNullOrEmpty(Program.RSAPublicKey)
+                var state = ActivityLog.ResponseState(response);
+                if (activity.Operation == "Activate" && state == KeyLogStates.Success && !string.IsNullOrEmpty(Program.RSAPublicKey)
                     && TryReadVerifiedResponse(response, out var identity, out var verified)
                     && identity.ProductId == activity.License.ProductId && identity.Key == activity.License.Key)
                     activity.ObserveForwardedActivation(verified);
-                Program.Activity?.TryRecord(activity, outcome);
+                Program.Activity?.TryRecord(activity, state);
             }
             context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.KeepAlive = false;
@@ -702,7 +701,7 @@ namespace LicenseServer
 
         internal static void ReturnResponse(string response, HttpListenerContext context, ActivityEvent activity)
         {
-            if (activity != null && !activity.Recorded) Program.Activity?.TryRecord(activity, ActivityLog.ResponseOutcome(response));
+            if (activity != null && !activity.Recorded) Program.Activity?.TryRecord(activity, ActivityLog.ResponseState(response));
             ReturnResponse(response, context);
         }
 

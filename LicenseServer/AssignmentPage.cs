@@ -106,7 +106,7 @@ namespace LicenseServer
                 if (!sentToStore && request.HttpMethod == "POST")
                 {
                     var action = change == "release" ? "RemoveAssignment" : change == "assign" ? "AssignSeat" : "ManageAssignments";
-                    Program.Activity?.TryRecord(new ActivityEvent(action, default(LAKeyGeneral)), "denied");
+                    Program.Activity?.TryRecord(new ActivityEvent(action, default(LAKeyGeneral)), KeyLogStates.Denied);
                 }
                 response.StatusCode = status;
                 if (dialogRequest)

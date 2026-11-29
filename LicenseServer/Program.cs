@@ -616,7 +616,7 @@ namespace LicenseServer
                 var message = Helpers.ProcessDeactivateRequest(body, destination, context, method, FloatingLeases, activity);
                 if (message != null) WriteMessage(message);
             }
-            else if (activity?.Scope != null && !attemptToRefresh)
+            else if (activity?.IsCounterRequest == true && !attemptToRefresh)
             {
                 var response = UsageCounters.Execute(Activity, activity, form, activity.File, NamedAssignments,
                     LocalFiles, cacheLength, ConfigurationExpires);
@@ -666,8 +666,9 @@ namespace LicenseServer
                     {
                         activity.After = activity.Before;
                         activity.LeaseExpiry = null;
-                        activity.IsOverdraft = null;
-                        Activity?.TryRecord(activity, "error");
+                        activity.ReleasedOverdraft = null;
+                        activity.EventName = null;
+                        Activity?.TryRecord(activity, KeyLogStates.Error);
                     }
                     WriteMessage($"License database error: {ex.Message}");
                     const string message = "The license database is unavailable. Retry the request.";
@@ -687,7 +688,7 @@ namespace LicenseServer
                 }
                 finally
                 {
-                    if (activity != null && !activity.Recorded) Activity?.TryRecord(activity, "unknown");
+                    if (activity != null && !activity.Recorded) Activity?.TryRecord(activity, KeyLogStates.Unknown);
                     if (!exporting) context.Response.Close();
                 }
             }

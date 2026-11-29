@@ -65,7 +65,6 @@ namespace LicenseServer
             bool listing = entry.Operation.StartsWith("List", StringComparison.Ordinal);
             bool adding = entry.Operation.StartsWith("Add", StringComparison.Ordinal);
             string machine = machineScope ? entry.Device : "";
-            entry.Scope = machineScope ? "machine" : "license";
 
             var now = DateTime.UtcNow;
             if (file?.PublisherVerified != true || file.LicenseKey.Block || file.LicenseKey.Expires <= now ||
@@ -85,7 +84,7 @@ namespace LicenseServer
                 {
                     var response = error == null ? List(command, form["Contains"]) : Helpers.ErrorResponse(error);
                     transaction.Commit();
-                    log.TryRecord(entry, error == null ? "success" : "denied");
+                    log.TryRecord(entry, error == null ? KeyLogStates.Success : KeyLogStates.Denied);
                     return response;
                 }
 
@@ -97,7 +96,7 @@ namespace LicenseServer
                         error = adding ? Add(command, entry, form, value) : Adjust(command, entry, form, value);
                 }
 
-                ActivityLog.Commit(transaction, entry, error == null ? "success" : "denied");
+                ActivityLog.Commit(transaction, entry, error == null ? KeyLogStates.Success : KeyLogStates.Denied);
                 if (error != null) return Helpers.ErrorResponse(error);
                 if (adding) return JsonConvert.SerializeObject(new { Result = 0, Id = entry.CounterId.Value });
                 return JsonConvert.SerializeObject(new { Result = 0 });
@@ -105,7 +104,7 @@ namespace LicenseServer
 
             string Deny(string message)
             {
-                log.TryRecord(entry, "denied");
+                log.TryRecord(entry, KeyLogStates.Denied);
                 return Helpers.ErrorResponse(message);
             }
         }

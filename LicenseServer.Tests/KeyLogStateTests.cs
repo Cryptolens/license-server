@@ -1,6 +1,5 @@
 using System.Collections.Specialized;
 using System.Linq;
-using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace LicenseServer.Tests
@@ -22,8 +21,8 @@ namespace LicenseServer.Tests
             named = Open(FileWith(1, Now - 5, "alice"));
             Assert.Contains("exceed", named.SignedResponse(key, false, "alice", null));
 
-            var denied = Export(log)["events"].Where(e => (string)e["Outcome"] == "denied");
-            Assert.Equal(new int?[] { null, 2020, null, 2022 }, denied.Select(e => (int?)e["State"]));
+            var denied = Export(log).Where(e => e["Event"] == "Activate" || e["Event"] == "GetKey");
+            Assert.Equal(new[] { "-2", "2020", "-2", "2022" }, denied.Select(e => e["State"]));
         }
 
         [Fact]
@@ -35,7 +34,7 @@ namespace LicenseServer.Tests
             {
                 var entry = new ActivityEvent("Activate", key, machine) { Source = "forwarded", MaxOverdraft = allowance };
                 entry.ObserveForwardedActivation(signed);
-                log.TryRecord(entry, "success");
+                log.TryRecord(entry, KeyLogStates.Success);
             }
 
             RecordActivation("desk", 2);
@@ -48,26 +47,52 @@ namespace LicenseServer.Tests
                 var form = new NameValueCollection { ["ProductId"] = "7", ["Key"] = key.Key, ["Floating"] = flag };
                 var entry = ActivityEvent.Request(APIMethod.Deactivate, form);
                 entry.Source = "forwarded";
-                log.TryRecord(entry, flag == null ? "unknown" : "success");
+                log.TryRecord(entry, flag == null ? KeyLogStates.Unknown : KeyLogStates.Success);
             }
 
-            var states = Export(log)["events"].Select(e => (int?)e["State"]);
-            Assert.Equal(new int?[] { 2015, 2014, null, 2014, null, 6011, 6010, null }, states);
+            var states = Export(log).Select(e => e["State"]);
+            Assert.Equal(new[] { "2015", "2014", "-1", "2014", "-1", "6011", "6010", "-4" }, states);
         }
 
-        [Fact]
-        public void ACounterDenialWithoutAStateStaysUnclassifiedAfterRestart()
+        [Theory]
+        [InlineData(KeyLogStates.Denied)]
+        [InlineData(KeyLogStates.Error)]
+        [InlineData(KeyLogStates.Unknown)]
+        public void ACounterRequestWithoutAHostedResultKeepsItsLocalStateAfterRestart(short state)
         {
             var log = new ActivityLog(DatabasePath);
             var entry = new ActivityEvent("IncrementIntValueToKey", key) { Before = 5, After = 5 };
-            log.TryRecord(entry, "denied");
+            log.TryRecord(entry, state);
 
-            var recorded = Export(log)["events"].Single();
-            Assert.Null(recorded["State"]);
+            var recorded = Assert.Single(Export(log));
+            Assert.Equal(state.ToString(), recorded["State"]);
+            Assert.Equal("IncrementIntValueToKey", recorded["Event"]);
 
             var restarted = new ActivityLog(DatabasePath);
             restarted.Initialize();
-            Assert.True(JToken.DeepEquals(recorded, Export(restarted)["events"].Single()));
+            Assert.Equal(recorded, Assert.Single(Export(restarted)));
+        }
+
+        [Fact]
+        public void KeyLogStoresTheMethodOnlyWhenTheStateAndDeviceCannotIdentifyIt()
+        {
+            var log = new ActivityLog(DatabasePath);
+            log.TryRecord(new ActivityEvent("IncrementIntValueToKey", key), KeyLogStates.Success);
+            log.TryRecord(new ActivityEvent("IncrementIntValueToMachineCode", key, "desk"), KeyLogStates.Success);
+            log.TryRecord(new ActivityEvent("IncrementIntValueToKey", key, "desk"), KeyLogStates.Success);
+            log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
+
+            var rows = Export(log);
+            Assert.Equal(new[] { "IncrementIntValueToKey", "IncrementIntValueToMachineCode", "IncrementIntValueToKey", "GetKey" },
+                rows.Select(row => row["Event"]));
+            Assert.Equal(new[] { "8014", "8014", "8014", "-1" }, rows.Select(row => row["State"]));
+            Assert.Equal(new string[] { null, null, "IncrementIntValueToKey", "GetKey" },
+                rows.Select(row => (string)StoredEvent(log, row)["event"]));
+
+            using var connection = log.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT name FROM pragma_table_info('key_logs') WHERE name IN ('operation','outcome','action','counter_scope')";
+            Assert.Null(command.ExecuteScalar());
         }
     }
 }

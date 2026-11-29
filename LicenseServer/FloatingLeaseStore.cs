@@ -78,8 +78,8 @@ namespace LicenseServer
                     var error = validate?.Invoke(connection, transaction);
                     if (error != null)
                     {
-                        activity.Action = "licenseValidation";
-                        ActivityLog.Commit(transaction, activity, "denied");
+                        activity.LicenseValidationFailed = true;
+                        ActivityLog.Commit(transaction, activity, KeyLogStates.Denied);
                         return Helpers.ErrorResponse(error);
                     }
                     bool isOverdraft = false;
@@ -126,9 +126,8 @@ namespace LicenseServer
                         var otherDevices = (long)command.ExecuteScalar();
                         if (otherDevices >= (long)seatLimit + activity.MaxOverdraft.Value)
                         {
-                            activity.Action = "capacity";
                             activity.DeniedState = KeyLogStates.FloatingLimitReached;
-                            ActivityLog.Commit(transaction, activity, "denied");
+                            ActivityLog.Commit(transaction, activity, KeyLogStates.Denied);
                             return null;
                         }
                         // A regular lease keeps its classification when renewing into the overdraft range.
@@ -152,8 +151,7 @@ namespace LicenseServer
                     command.ExecuteNonQuery();
 
                     var response = sign(Activation(machineCode, friendlyName, remoteEndpoint, activatedAt, expiresAt, isOverdraft));
-                    activity.Action = renewing ? "renew" : "grant";
-                    activity.IsOverdraft = isOverdraft;
+                    if (renewing) activity.EventName = "Renew";
                     activity.SuccessState = isOverdraft ? KeyLogStates.FloatingOverdraft : KeyLogStates.Floating;
                     activity.LeaseExpiry = expiresAt;
                     ActivityLog.Commit(transaction, activity);
@@ -246,11 +244,11 @@ namespace LicenseServer
                         if (removed)
                         {
                             activity.LeaseExpiry = reader.GetInt64(0);
-                            activity.IsOverdraft = reader.GetBoolean(1);
+                            activity.ReleasedOverdraft = reader.GetBoolean(1);
                         }
                     }
 
-                    activity.Action = activity.LeaseExpiry > activity.Time ? "release" : "alreadyReleased";
+                    if (!(activity.LeaseExpiry > activity.Time)) activity.EventName = "AlreadyReleased";
                     activity.SuccessState = KeyLogStates.FloatingReleased;
                     ActivityLog.Commit(transaction, activity);
                     return removed;

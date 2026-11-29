@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
@@ -14,15 +15,17 @@ namespace LicenseServer
         internal readonly LAKeyGeneral License;
         internal readonly string Device;
         internal string Source = "local";
-        internal string Action;
+        internal string EventName;
+        internal bool LicenseValidationFailed;
         internal short? SuccessState, DeniedState;
         internal long Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         internal long? LeaseExpiry;
         internal int? MaxOverdraft;
         internal int? ForwardedMachineLimit;
-        internal bool? IsOverdraft;
+        internal bool? ReleasedOverdraft;
         internal long? CounterId;
-        internal string Scope;
+        internal bool IsCounterRequest => Operation.EndsWith("ToKey", StringComparison.Ordinal)
+            || Operation.EndsWith("ToMachineCode", StringComparison.Ordinal);
         internal int? Amount, Before, After;
         internal LAResult File;
         internal bool LocalNodes, LocalFloating, Recorded;
@@ -67,7 +70,6 @@ namespace LicenseServer
                 bool overdraft = machines.Any(m => m?.Mid == "floating-overdraft:" + Device);
                 if (regular != overdraft)
                 {
-                    IsOverdraft = overdraft;
                     SuccessState = overdraft ? KeyLogStates.FloatingOverdraft : KeyLogStates.Floating;
                     return;
                 }
@@ -93,8 +95,6 @@ namespace LicenseServer
             }
             if (method == APIMethod.Deactivate && bool.TryParse(form["Floating"] ?? "false", out var floating))
                 entry.SuccessState = floating ? KeyLogStates.FloatingReleased : KeyLogStates.Deactivated;
-            if (entry.Operation.EndsWith("ToMachineCode", StringComparison.Ordinal)) entry.Scope = "machine";
-            else if (entry.Operation.EndsWith("ToKey", StringComparison.Ordinal)) entry.Scope = "license";
             bool increment = method == APIMethod.IncrementIntValueToKey || method == APIMethod.IncrementIntValueToMachineCode;
             bool decrement = method == APIMethod.DecrementIntValueToKey || method == APIMethod.DecrementIntValueToMachineCode;
             if (increment || decrement)
@@ -141,14 +141,13 @@ namespace LicenseServer
                 using (var transaction = connection.BeginTransaction(deferred: false))
                 {
                     command.Transaction = transaction;
-                    command.CommandText = @"CREATE TABLE IF NOT EXISTS activity_events (
+                    command.CommandText = @"CREATE TABLE IF NOT EXISTS key_logs (
                         sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, occurred_at INTEGER NOT NULL,
-                        operation TEXT NOT NULL, source TEXT NOT NULL, outcome TEXT NOT NULL, action TEXT,
+                        state INTEGER NOT NULL, event TEXT, source TEXT NOT NULL,
                         product_id INTEGER, license_key TEXT, device TEXT, machine_limit INTEGER,
                         node_assigned INTEGER, node_cooldown INTEGER, floating_active INTEGER,
-                        max_overdraft INTEGER, is_overdraft INTEGER, lease_expiry INTEGER,
-                        counter_scope TEXT, counter_id INTEGER, amount INTEGER, value_before INTEGER, value_after INTEGER,
-                        state INTEGER);";
+                        max_overdraft INTEGER, released_overdraft INTEGER, lease_expiry INTEGER,
+                        counter_id INTEGER, amount INTEGER, value_before INTEGER, value_after INTEGER);";
                     command.ExecuteNonQuery();
                     UsageCounters.CreateSchema(command);
                     transaction.Commit();
@@ -164,7 +163,7 @@ namespace LicenseServer
         }
 
         // Read-only checks and responses supplied by the hosted service can still be returned if logging fails.
-        internal void TryRecord(ActivityEvent entry, string outcome)
+        internal void TryRecord(ActivityEvent entry, short state)
         {
             if (entry == null || entry.Recorded || entry.AuditAttempted) return;
             entry.AuditAttempted = true;
@@ -174,20 +173,20 @@ namespace LicenseServer
                 using (var transaction = connection.BeginTransaction(deferred: false))
                 {
                     entry.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    Commit(transaction, entry, outcome);
+                    Commit(transaction, entry, state);
                 }
             }
             catch (SqliteException) { ReportFailure(); }
         }
 
-        internal static void Commit(SqliteTransaction transaction, ActivityEvent entry, string outcome = "success")
+        internal static void Commit(SqliteTransaction transaction, ActivityEvent entry, short state = KeyLogStates.Success)
         {
-            Write(transaction, entry, outcome);
+            Write(transaction, entry, state);
             transaction.Commit();
             entry.Recorded = true;
         }
 
-        internal static void Write(SqliteTransaction transaction, ActivityEvent entry, string outcome)
+        internal static void Write(SqliteTransaction transaction, ActivityEvent entry, short state)
         {
             using (var command = transaction.Connection.CreateCommand())
             {
@@ -233,99 +232,106 @@ namespace LicenseServer
 
                 void Bind(string name, object value) => command.Parameters.AddWithValue(name, value ?? DBNull.Value);
                 Bind("$id", Guid.NewGuid().ToString("N"));
-                Bind("$operation", entry.Operation);
-                Bind("$source", entry.Source);
-                Bind("$outcome", outcome);
-                short? state = null;
-                if (outcome == "success") state = entry.SuccessState;
-                else if (outcome == "denied") state = entry.DeniedState;
+                if (state == KeyLogStates.Success) state = entry.SuccessState ?? state;
+                else if (state == KeyLogStates.Denied) state = entry.DeniedState ?? state;
                 Bind("$state", state);
-                Bind("$action", entry.Action);
+
+                // A renewal and a first grant share a hosted state. Store a name only when it adds information.
+                var eventName = entry.EventName ?? entry.Operation;
+                Bind("$event", eventName == KeyLogStates.DefaultEventName(state, entry.Device) ? null : eventName);
+                Bind("$source", entry.Source);
                 Bind("$device", entry.Device);
                 Bind("$limit", limit);
                 Bind("$assigned", assigned);
                 Bind("$cooldown", cooldown);
                 Bind("$floating", floating);
                 Bind("$maxOverdraft", entry.MaxOverdraft);
-                Bind("$overdraft", entry.IsOverdraft);
+                Bind("$releasedOverdraft", entry.ReleasedOverdraft);
                 Bind("$expires", entry.LeaseExpiry);
-                Bind("$scope", entry.Scope);
                 Bind("$counter", entry.CounterId);
                 Bind("$amount", entry.Amount);
                 Bind("$before", entry.Before);
                 Bind("$after", entry.After);
-                command.CommandText = @"INSERT INTO activity_events (event_id,occurred_at,operation,source,outcome,action,
+                command.CommandText = @"INSERT INTO key_logs (event_id,occurred_at,state,event,source,
                     product_id,license_key,device,machine_limit,node_assigned,node_cooldown,floating_active,
-                    max_overdraft,is_overdraft,lease_expiry,counter_scope,counter_id,amount,value_before,value_after,state)
-                    VALUES ($id,$time,$operation,$source,$outcome,$action,$product,$key,$device,$limit,$assigned,$cooldown,$floating,
-                    $maxOverdraft,$overdraft,$expires,$scope,$counter,$amount,$before,$after,$state)";
+                    max_overdraft,released_overdraft,lease_expiry,counter_id,amount,value_before,value_after)
+                    VALUES ($id,$time,$state,$event,$source,$product,$key,$device,$limit,$assigned,$cooldown,$floating,
+                    $maxOverdraft,$releasedOverdraft,$expires,$counter,$amount,$before,$after)";
                 command.ExecuteNonQuery();
             }
         }
 
-        internal static string ResponseOutcome(string response)
+        internal static short ResponseState(string response)
         {
             try
             {
                 var value = JObject.Parse(response).GetValue("Result", StringComparison.OrdinalIgnoreCase)?.ToString();
-                if (value == "0" || string.Equals(value, "Success", StringComparison.OrdinalIgnoreCase)) return "success";
-                if (value == "1" || string.Equals(value, "Error", StringComparison.OrdinalIgnoreCase)) return "denied";
+                if (value == "0" || string.Equals(value, "Success", StringComparison.OrdinalIgnoreCase)) return KeyLogStates.Success;
+                if (value == "1" || string.Equals(value, "Error", StringComparison.OrdinalIgnoreCase)) return KeyLogStates.Denied;
             }
             catch (JsonException) { }
-            return "unknown";
+            return KeyLogStates.Unknown;
         }
 
-        internal void Export(TextWriter output)
+        internal void ExportCsv(TextWriter output)
         {
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: true))
             using (var command = connection.CreateCommand())
-            using (var json = new JsonTextWriter(output)
-                { Formatting = Formatting.Indented, CloseOutput = false, AutoCompleteOnClose = false })
             {
                 command.Transaction = transaction;
                 // Use only values recorded with the event. A license or its seat counts can change later.
-                command.CommandText = @"SELECT event_id AS Id, occurred_at AS Time,
-                    CASE WHEN operation = 'Activate' AND action = 'renew' THEN 'Renew' ELSE operation END AS Event,
-                    outcome AS Outcome, state AS State, product_id AS Product, license_key AS LicenseKey,
-                    device AS MachineCode, lease_expiry AS FloatingExpires,
+                command.CommandText = @"SELECT event_id AS Id, strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at, 'unixepoch') AS Time,
+                    event AS Event, state AS State, product_id AS Product, license_key AS LicenseKey, device AS MachineCode,
+                    strftime('%Y-%m-%dT%H:%M:%SZ', lease_expiry, 'unixepoch') AS FloatingExpires,
                     machine_limit AS MaxNoOfMachines, node_assigned AS NodeMachines, floating_active AS FloatingMachines,
-                    counter_id AS DOId, CASE
-                        WHEN operation IN ('AddDataObjectToKey', 'AddDataObjectToMachineCode') THEN coalesce(amount, value_after)
-                        ELSE abs(amount) END AS DOIntValue
-                    FROM activity_events ORDER BY sequence";
-
-                json.WriteStartObject();
-                json.WritePropertyName("schemaVersion");
-                json.WriteValue(2);
-                json.WritePropertyName("events");
-                json.WriteStartArray();
+                    counter_id AS DOId, coalesce(amount, value_after) AS DOIntValue
+                    FROM key_logs ORDER BY sequence";
 
                 using (var reader = command.ExecuteReader())
                 {
+                    var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+                    output.Write(string.Join(",", columns));
+                    output.Write("\r\n");
+
                     while (reader.Read())
                     {
-                        json.WriteStartObject();
-                        for (int i = 0; i < reader.FieldCount; i++)
+                        string eventName = reader["Event"] as string ?? KeyLogStates.DefaultEventName(
+                            reader.GetInt16(reader.GetOrdinal("State")), reader["MachineCode"] as string);
+                        for (int i = 0; i < columns.Length; i++)
                         {
-                            if (reader.IsDBNull(i)) continue;
+                            if (i > 0) output.Write(',');
+                            object value = reader.GetValue(i);
+                            if (columns[i] == "Event") value = eventName;
+                            else if (columns[i] == "DOIntValue" && value is long amount &&
+                                (eventName == nameof(APIMethod.DecrementIntValueToKey) || eventName == nameof(APIMethod.DecrementIntValueToMachineCode)))
+                                value = Math.Abs(amount);
 
-                            var field = reader.GetName(i);
-                            json.WritePropertyName(field);
-                            if (field == "Time" || field == "FloatingExpires")
-                                json.WriteValue(DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(i)).UtcDateTime);
-                            else
-                                json.WriteValue(reader.GetValue(i));
+                            WriteCsvField(output, value);
                         }
-                        json.WriteEndObject();
+                        output.Write("\r\n");
                     }
                 }
-
-                json.WriteEndArray();
-                json.WriteEndObject();
-                json.Flush();
                 transaction.Commit();
             }
+        }
+
+        private static void WriteCsvField(TextWriter output, object value)
+        {
+            if (!(value is string text))
+            {
+                output.Write(Convert.ToString(value, CultureInfo.InvariantCulture));
+                return;
+            }
+
+            // Keep user-supplied identifiers literal when the CSV is opened in a spreadsheet.
+            string start = text.TrimStart();
+            output.Write('"');
+            if ((start.Length > 0 && "=+-@'".IndexOf(start[0]) >= 0) ||
+                (text.Length > 0 && (text[0] == '\t' || text[0] == '\r' || text[0] == '\n')))
+                output.Write('\'');
+            output.Write(text.Replace("\"", "\"\""));
+            output.Write('"');
         }
     }
 }

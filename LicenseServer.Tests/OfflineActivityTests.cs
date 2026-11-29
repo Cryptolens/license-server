@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Web;
 using Microsoft.Data.Sqlite;
+using Microsoft.VisualBasic.FileIO;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -17,19 +18,36 @@ namespace LicenseServer.Tests
 {
     public sealed partial class NodeLockedTests
     {
-        private JObject Export(ActivityLog log)
+        private static string ExportCsv(ActivityLog log)
         {
             using var output = new StringWriter();
-            log.Export(output);
-            return JObject.Parse(output.ToString());
+            log.ExportCsv(output);
+            return output.ToString();
         }
 
-        private static JObject StoredEvent(ActivityLog log, JToken exported)
+        private static List<Dictionary<string, string>> ReadCsv(string csv)
+        {
+            using var parser = new TextFieldParser(new StringReader(csv)) { TrimWhiteSpace = false };
+            parser.SetDelimiters(",");
+            string[] headers = parser.ReadFields();
+            var rows = new List<Dictionary<string, string>>();
+            while (!parser.EndOfData)
+            {
+                var fields = parser.ReadFields();
+                Assert.Equal(headers.Length, fields.Length);
+                rows.Add(headers.Zip(fields).ToDictionary(pair => pair.First, pair => pair.Second));
+            }
+            return rows;
+        }
+
+        private static List<Dictionary<string, string>> Export(ActivityLog log) => ReadCsv(ExportCsv(log));
+
+        private static JObject StoredEvent(ActivityLog log, Dictionary<string, string> exported)
         {
             using var connection = log.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT * FROM activity_events WHERE event_id=$id";
-            command.Parameters.AddWithValue("$id", (string)exported["Id"]);
+            command.CommandText = "SELECT * FROM key_logs WHERE event_id=$id";
+            command.Parameters.AddWithValue("$id", exported["Id"]);
 
             using var reader = command.ExecuteReader();
             Assert.True(reader.Read());
@@ -68,27 +86,24 @@ namespace LicenseServer.Tests
             Assert.Equal(2, machines.Count(m => ((string)m["Mid"]).StartsWith("floating-overdraft:")));
             Assert.Contains("Overdraft", ServerPages.LicenseList(new[] { file }, errors, named, floating: leases).ToString());
             var initial = Export(log);
-            var seventh = initial["events"].First(e => (string)e["MachineCode"] == "f7");
-            Assert.Equal(2015, (int)seventh["State"]);
-            Assert.All(initial["events"].Where(e => (string)e["MachineCode"] == "f1"),
-                e => Assert.Equal(2014, (int)e["State"]));
-            Assert.Equal(5, (int)seventh["MaxNoOfMachines"]);
-            Assert.Equal(5, (int)seventh["NodeMachines"]);
-            Assert.Equal(7, (int)seventh["FloatingMachines"]);
+            var seventh = initial.First(e => e["MachineCode"] == "f7");
+            Assert.Equal("2015", seventh["State"]);
+            var firstDevice = initial.Where(e => e["MachineCode"] == "f1").ToArray();
+            Assert.All(firstDevice, e => Assert.Equal("2014", e["State"]));
+            Assert.Equal(new[] { "Activate", "Renew" }, firstDevice.Select(e => e["Event"]));
+            Assert.Equal("Renew", (string)StoredEvent(log, firstDevice.Last())["event"]);
+            Assert.Equal("5", seventh["MaxNoOfMachines"]);
+            Assert.Equal("5", seventh["NodeMachines"]);
+            Assert.Equal("7", seventh["FloatingMachines"]);
             var storedGrant = StoredEvent(log, seventh);
+            Assert.Null(storedGrant["event"]);
             Assert.Equal(2, (int)storedGrant["max_overdraft"]);
-            Assert.Equal(1, (int)storedGrant["is_overdraft"]);
-            Assert.Equal(new[] { "Id", "Time", "Event", "Outcome", "State", "Product", "LicenseKey", "MachineCode",
-                "FloatingExpires", "MaxNoOfMachines", "NodeMachines", "FloatingMachines" },
-                ((JObject)seventh).Properties().Select(p => p.Name));
-            Assert.Equal(new[] { "Activate", "Renew" }, initial["events"]
-                .Where(e => (string)e["MachineCode"] == "f1").Select(e => (string)e["Event"]));
-            Assert.NotNull((DateTime?)seventh["FloatingExpires"]);
-            var denied = initial["events"].Single(e => (string)e["MachineCode"] == "f8");
-            Assert.Equal("denied", (string)denied["Outcome"]);
-            Assert.Equal(2024, (int)denied["State"]);
-            Assert.Equal(7, (int)denied["FloatingMachines"]);
-            Assert.DoesNotContain("private-endpoint", initial.ToString());
+            Assert.Null(storedGrant["released_overdraft"]);
+            Assert.EndsWith("Z", seventh["FloatingExpires"]);
+            var denied = initial.Single(e => e["MachineCode"] == "f8");
+            Assert.Equal("2024", denied["State"]);
+            Assert.Equal("7", denied["FloatingMachines"]);
+            Assert.DoesNotContain("private-endpoint", ExportCsv(log));
 
             policy.ReassignmentCooldownDays = 2;
             Assert.Null(named.Change(key, "one", true));
@@ -104,23 +119,29 @@ namespace LicenseServer.Tests
             file = FileWith(8, Now - 5, "one");
             named = Open(file);
             Verified(named.SignedResponse(key, false, "two", leases));
-            var final = Export(log);
-            Assert.True(JToken.DeepEquals(seventh, final["events"].Single(e => (string)e["Id"] == (string)seventh["Id"])));
-            var latest = final["events"].Last();
-            Assert.Equal(2011, (int)latest["State"]);
-            var release = final["events"].Single(e => (string)e["Event"] == "Deactivate");
-            Assert.Equal(6011, (int)release["State"]);
-            Assert.Equal(5, (int)release["MaxNoOfMachines"]);
-            Assert.Equal(4, (int)release["NodeMachines"]);
-            Assert.Equal(6, (int)release["FloatingMachines"]);
-            Assert.All(final["events"].Where(e => (string)e["Event"] == "GetKey" || (string)e["Event"] == "AssignSeat"),
-                e => Assert.Null(e["State"]));
-            Assert.Equal(8, (int)latest["MaxNoOfMachines"]);
-            Assert.Equal(4, (int)latest["NodeMachines"]);
+            var finalCsv = ExportCsv(log);
+            var final = ReadCsv(finalCsv);
+            Assert.Equal(seventh, final.Single(e => e["Id"] == seventh["Id"]));
+            var latest = final.Last();
+            Assert.Equal("2011", latest["State"]);
+            var release = final.Single(e => e["Event"] == "Deactivate");
+            Assert.Equal("6011", release["State"]);
+            Assert.Equal("5", release["MaxNoOfMachines"]);
+            Assert.Equal("4", release["NodeMachines"]);
+            Assert.Equal("6", release["FloatingMachines"]);
+            Assert.All(final.Where(e => e["Event"] == "GetKey" || e["Event"] == "AssignSeat"),
+                e => Assert.Equal("-1", e["State"]));
+            Assert.Equal("8", latest["MaxNoOfMachines"]);
+            Assert.Equal("4", latest["NodeMachines"]);
             Assert.Equal(1, (int)StoredEvent(log, latest)["node_cooldown"]);
-            Assert.Equal(5, (int)latest["FloatingMachines"]);
-            Assert.Equal(final["events"].Count(), final["events"].Select(e => (string)e["Id"]).Distinct().Count());
-            Assert.True(JToken.DeepEquals(final, Export(log)));
+            Assert.Equal("5", latest["FloatingMachines"]);
+            Assert.Equal(final.Count, final.Select(e => e["Id"]).Distinct().Count());
+            Assert.Equal(finalCsv, ExportCsv(log));
+
+            Assert.True(leases.Release(key.ProductId, key.Key, "f7"));
+            Assert.Equal(1, (int)StoredEvent(log, Export(log).Last())["released_overdraft"]);
+            Assert.False(leases.Release(key.ProductId, key.Key, "f7"));
+            Assert.Equal("AlreadyReleased", Export(log).Last()["Event"]);
         }
 
         [Fact]
@@ -163,29 +184,27 @@ namespace LicenseServer.Tests
             Assert.Equal(20, (int)Call("ListDataObjects", "Contains=runs")["DataObjects"].Single()["IntValue"]);
             Assert.Equal(2, (int)Call("ListDataObjects", "", "alice")["DataObjects"].Single()["IntValue"]);
             var export = Export(log);
-            var decrement = export["events"].Single(e => (string)e["Event"] == "DecrementIntValueToMachineCode" && (string)e["Outcome"] == "success");
-            Assert.Equal(8015, (int)decrement["State"]);
-            Assert.Contains(export["events"], e => (string)e["Event"] == "DecrementIntValueToMachineCode" && (int?)e["State"] == 8025);
-            Assert.Contains(export["events"], e => (string)e["Event"] == "IncrementIntValueToKey" && (int?)e["State"] == 8014);
-            Assert.Contains(export["events"], e => (string)e["Event"] == "IncrementIntValueToKey" && (int?)e["State"] == 8024);
-            Assert.Contains(export["events"], e => (string)e["Event"] == "AddDataObjectToKey" && (int?)e["State"] == 8011);
-            Assert.Contains(export["events"], e => (string)e["Event"] == "ListDataObjectsToMachineCode" && (int?)e["State"] == 8013);
-            var addDenials = export["events"].Where(e => (string)e["Event"] == "AddDataObjectToMachineCode" && (string)e["Outcome"] == "denied");
-            Assert.Equal(8021, (int)addDenials.Single(e => (string)e["MachineCode"] == "alice")["State"]);
-            Assert.Null((int?)addDenials.Single(e => (string)e["MachineCode"] == "unassigned")["State"]);
-            Assert.Equal(machineId, (long)decrement["DOId"]);
-            Assert.Equal(3, (int)decrement["DOIntValue"]);
+            var decrement = export.Single(e => e["Event"] == "DecrementIntValueToMachineCode" && e["State"] == "8015");
+            Assert.Contains(export, e => e["Event"] == "DecrementIntValueToMachineCode" && e["State"] == "8025");
+            Assert.Contains(export, e => e["Event"] == "IncrementIntValueToKey" && e["State"] == "8014");
+            Assert.Contains(export, e => e["Event"] == "IncrementIntValueToKey" && e["State"] == "8024");
+            Assert.Contains(export, e => e["Event"] == "AddDataObjectToKey" && e["State"] == "8011");
+            Assert.Contains(export, e => e["Event"] == "ListDataObjectsToMachineCode" && e["State"] == "8013");
+            var machineAdds = export.Where(e => e["Event"] == "AddDataObjectToMachineCode");
+            Assert.Equal("alice", machineAdds.Single(e => e["State"] == "8021")["MachineCode"]);
+            Assert.Equal("-2", machineAdds.Single(e => e["MachineCode"] == "unassigned")["State"]);
+            Assert.Equal(machineId.ToString(), decrement["DOId"]);
+            Assert.Equal("3", decrement["DOIntValue"]);
             var storedDecrement = StoredEvent(log, decrement);
             Assert.Equal(5, (int)storedDecrement["value_before"]);
             Assert.Equal(2, (int)storedDecrement["value_after"]);
             Assert.Equal(-3, (int)storedDecrement["amount"]);
-            var machineAdd = export["events"].Single(e => (int?)e["State"] == 8011 && (string)e["MachineCode"] == "alice");
-            Assert.Equal(machineId, (long)machineAdd["DOId"]);
-            Assert.Equal(2, (int)machineAdd["DOIntValue"]);
-            var licenseAdd = export["events"].Single(e => (long?)e["DOId"] == (long)added["Id"]);
-            Assert.Equal(-2, (int)licenseAdd["DOIntValue"]);
-            Assert.Null(export["counters"]);
-            Assert.DoesNotContain("private-payload", export.ToString());
+            var machineAdd = machineAdds.Single(e => e["State"] == "8011" && e["MachineCode"] == "alice");
+            Assert.Equal(machineId.ToString(), machineAdd["DOId"]);
+            Assert.Equal("2", machineAdd["DOIntValue"]);
+            var licenseAdd = export.Single(e => e["DOId"] == added["Id"].ToString());
+            Assert.Equal("-2", licenseAdd["DOIntValue"]);
+            Assert.DoesNotContain("private-payload", ExportCsv(log));
             Assert.Null(files.Remove(key));
             Assert.Equal(1, (int)Call("IncrementIntValue", "Id=19&IntValue=1")["Result"]);
         }
@@ -200,7 +219,7 @@ namespace LicenseServer.Tests
             using (var connection = log.Open())
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = "CREATE TRIGGER reject_event BEFORE INSERT ON activity_events BEGIN SELECT RAISE(ABORT,'test failure'); END";
+                command.CommandText = "CREATE TRIGGER reject_event BEFORE INSERT ON key_logs BEGIN SELECT RAISE(ABORT,'test failure'); END";
                 command.ExecuteNonQuery();
             }
             Assert.Throws<SqliteException>(() => named.Change(key, "bob", false));
@@ -217,10 +236,10 @@ namespace LicenseServer.Tests
         }
 
         [Fact]
-        public async Task ActivityDownloadRequiresTheAdministratorAndReturnsStableJson()
+        public async Task ActivityDownloadRequiresTheAdministratorAndReturnsStableCsv()
         {
             var log = new ActivityLog(DatabasePath);
-            log.TryRecord(new ActivityEvent("GetKey", key), "success");
+            log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
             const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
             var previous = Environment.GetEnvironmentVariable(variable);
             var password = Guid.NewGuid().ToString("N");
@@ -258,19 +277,21 @@ namespace LicenseServer.Tests
                 using var download = await Download(password);
                 Assert.Equal(HttpStatusCode.OK, download.StatusCode);
                 Assert.Equal("attachment", download.Content.Headers.ContentDisposition.DispositionType);
+                Assert.Equal("license-activity.csv", download.Content.Headers.ContentDisposition.FileName.Trim('"'));
+                Assert.Equal("text/csv", download.Content.Headers.ContentType.MediaType);
+                Assert.Equal("utf-8", download.Content.Headers.ContentType.CharSet);
                 Assert.True(download.Headers.CacheControl.NoStore);
                 var text = await download.Content.ReadAsStringAsync();
                 Assert.DoesNotContain(password, text);
-                Assert.Contains("\n  \"events\": [", text);
-                var audit = JObject.Parse(text);
-                Assert.Equal(new[] { "schemaVersion", "events" }, audit.Properties().Select(p => p.Name));
-                Assert.Equal(2, (int)audit["schemaVersion"]);
-                var check = (JObject)audit["events"].Single();
-                Assert.Equal(new[] { "Id", "Time", "Event", "Outcome", "Product", "LicenseKey" },
-                    check.Properties().Select(p => p.Name));
-                Assert.True(Guid.TryParse((string)check["Id"], out _));
+                Assert.StartsWith("Id,Time,Event,State,Product,LicenseKey,MachineCode,FloatingExpires,MaxNoOfMachines,NodeMachines,FloatingMachines,DOId,DOIntValue\r\n", text);
+                var check = Assert.Single(ReadCsv(text));
+                Assert.Equal("GetKey", check["Event"]);
+                Assert.Equal("-1", check["State"]);
+                Assert.Equal("", check["MaxNoOfMachines"]);
+                Assert.EndsWith("Z", check["Time"]);
+                Assert.True(Guid.TryParse(check["Id"], out _));
                 using var second = await Download(password);
-                Assert.True(JToken.DeepEquals(JObject.Parse(text), JObject.Parse(await second.Content.ReadAsStringAsync())));
+                Assert.Equal(text, await second.Content.ReadAsStringAsync());
             }
             finally { Environment.SetEnvironmentVariable(variable, previous); }
         }
@@ -332,12 +353,12 @@ namespace LicenseServer.Tests
                 Assert.Equal(5, (int)(await Call("ListDataObjectsToMachineCode", "MachineCode=desk"))["DataObjects"].Single()["IntValue"]);
                 Assert.Equal(1, (int)(await Call("ListDataObjectsToMachineCode", "MachineCode=unknown"))["Result"]);
                 Assert.False(upstream.Pending());
-                var snapshot = Export(log);
-                var dataEvents = snapshot["events"].Select(e => (string)e["Event"])
+                var csv = ExportCsv(log);
+                var dataEvents = ReadCsv(csv).Select(e => e["Event"])
                     .Where(name => name.EndsWith("ToKey") || name.EndsWith("ToMachineCode"));
                 Assert.Equal(new[] { "IncrementIntValueToKey", "ListDataObjectsToKey", "AddDataObjectToMachineCode",
                     "DecrementIntValueToMachineCode", "ListDataObjectsToMachineCode", "ListDataObjectsToMachineCode" }, dataEvents);
-                Assert.DoesNotContain("private-test-token", snapshot.ToString());
+                Assert.DoesNotContain("private-test-token", csv);
             }
             finally
             {
@@ -355,11 +376,11 @@ namespace LicenseServer.Tests
             var log = new ActivityLog(DatabasePath);
             var file = FileWith(5, Now - 60, "alice");
             var unknown = new ActivityEvent("Activate", key, "alice") { File = file, Source = "forwarded" };
-            log.TryRecord(unknown, "success");
-            var result = Export(log)["events"].Last();
-            Assert.Null(result["MaxNoOfMachines"]);
-            Assert.Null(result["NodeMachines"]);
-            Assert.Null(result["FloatingMachines"]);
+            log.TryRecord(unknown, KeyLogStates.Success);
+            var result = Export(log).Last();
+            Assert.Equal("", result["MaxNoOfMachines"]);
+            Assert.Equal("", result["NodeMachines"]);
+            Assert.Equal("", result["FloatingMachines"]);
 
             var path = Path.Combine(directory.FullName, "previous.sqlite");
             using (var connection = new SqliteConnection("Data Source=" + path))
@@ -394,13 +415,28 @@ namespace LicenseServer.Tests
             using (var connection = log.Open())
             using (var transaction = connection.BeginTransaction(deferred: true))
                 Assert.True(first.IsCurrent(transaction, key, file));
-            Assert.Single(Export(log)["events"]);
+            Assert.Single(Export(log));
 
             File.Delete(file.ActivationFilePath);
             Load(new Dictionary<LAKey, LAResult>(), sources);
-            var history = Export(log)["events"];
-            Assert.Equal(new[] { "ImportLicense", "RemoveLicense" }, history.Select(e => (string)e["Event"]));
+            var history = Export(log);
+            Assert.Equal(new[] { "ImportLicense", "RemoveLicense" }, history.Select(e => e["Event"]));
             Assert.All(history, e => Assert.Equal("folder", (string)StoredEvent(log, e)["source"]));
+        }
+
+        [Fact]
+        public void CsvKeepsIdentifierTextInOneCellAndNumericFieldsNumeric()
+        {
+            var log = new ActivityLog(DatabasePath);
+            Assert.Empty(Export(log));
+            var license = new LAKeyGeneral { ProductId = 7, Key = " =account" };
+            const string device = "desk,\"Malm\u00f6\"\r\nwest";
+            log.TryRecord(new ActivityEvent("GetKey", license, device), KeyLogStates.Denied);
+            var row = Assert.Single(Export(log));
+            Assert.Equal("' =account", row["LicenseKey"]);
+            Assert.Equal(device, row["MachineCode"]);
+            Assert.Equal("-2", row["State"]);
+            Assert.Equal(license.Key, (string)StoredEvent(log, row)["license_key"]);
         }
     }
 }

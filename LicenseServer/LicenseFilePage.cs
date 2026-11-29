@@ -17,8 +17,8 @@ namespace LicenseServer
         private static XElement ExportControl() => LicenseAction("Export Activity", new XElement("form",
             new XAttribute("id", "activity-export"), new XAttribute("class", "license-form"),
             new XAttribute("method", "post"), new XAttribute("action", ExportPath),
-            new XElement("p", "Download the license audit log with historical seat counts as JSON."),
-            AdminPasswordField(), ActionFooter("Download JSON")));
+            new XElement("p", "Download activity and seat counts recorded by this license server."),
+            AdminPasswordField(), ActionFooter("Download CSV")));
 
         internal static bool BeginActivityExport(HttpListenerContext context, ActivityLog log)
         {
@@ -59,11 +59,11 @@ namespace LicenseServer
         {
             try
             {
-                response.ContentType = "application/json; charset=utf-8";
-                response.Headers["Content-Disposition"] = "attachment; filename=\"license-activity.json\"";
+                response.ContentType = "text/csv; charset=utf-8";
+                response.Headers["Content-Disposition"] = "attachment; filename=\"license-activity.csv\"";
                 response.SendChunked = true;
-                using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(false), 8192, true))
-                    log.Export(writer);
+                using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(true), 8192, true))
+                    log.ExportCsv(writer);
                 response.Close();
             }
             catch (Microsoft.Data.Sqlite.SqliteException)
@@ -131,7 +131,7 @@ namespace LicenseServer
             void Reject(int status, string message)
             {
                 if (!sentToStore && request.HttpMethod == "POST")
-                    Program.Activity?.TryRecord(new ActivityEvent(importing ? "ImportLicense" : "RemoveLicense", default(LAKeyGeneral)), "denied");
+                    Program.Activity?.TryRecord(new ActivityEvent(importing ? "ImportLicense" : "RemoveLicense", default(LAKeyGeneral)), KeyLogStates.Denied);
                 response.StatusCode = status;
                 if (importing || request.Headers["Accept"] == "text/plain")
                     WriteResponse(response, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(message));
