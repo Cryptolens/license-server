@@ -11,7 +11,7 @@ namespace LicenseServer
         private readonly string connectionString;
         private readonly LicenseServerConfiguration policy;
         private readonly Dictionary<LAKeyGeneral, LAResult> files = new Dictionary<LAKeyGeneral, LAResult>();
-        internal int? CooldownDays => policy.ReassignmentCooldownDays;
+        internal int CooldownDays => policy.ReassignmentCooldownDays ?? 0;
 
         internal NodeLockedAssignments(string databasePath, LicenseServerConfiguration policy,
             IEnumerable<LAResult> imported, IDictionary<string, string> errors)
@@ -23,37 +23,46 @@ namespace LicenseServer
 
             connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite }.ToString();
             using (var connection = Open())
+            using (var transaction = connection.BeginTransaction(deferred: false))
             using (var command = connection.CreateCommand())
             {
+                command.Transaction = transaction;
                 command.CommandText = @"
                     CREATE TABLE IF NOT EXISTS node_license_files (
                         product_id INTEGER NOT NULL, license_key TEXT NOT NULL, publisher TEXT NOT NULL,
                         signed_at INTEGER NOT NULL, PRIMARY KEY(product_id, license_key));
                     CREATE TABLE IF NOT EXISTS node_assignments (
                         product_id INTEGER NOT NULL, license_key TEXT NOT NULL, machine_code TEXT NOT NULL,
-                        assigned_at INTEGER NOT NULL, friendly_name TEXT, reusable_at INTEGER,
+                        assigned_at INTEGER NOT NULL, friendly_name TEXT, reusable_at INTEGER, last_active_at INTEGER,
                         PRIMARY KEY(product_id, license_key, machine_code));";
                 command.ExecuteNonQuery();
+
+                command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('node_assignments') WHERE name='last_active_at'";
+                if ((long)command.ExecuteScalar() == 0)
+                {
+                    command.CommandText = "ALTER TABLE node_assignments ADD COLUMN last_active_at INTEGER";
+                    command.ExecuteNonQuery();
+                }
+                transaction.Commit();
             }
 
-            // Only the startup file importer verifies publisher signatures. Never take an entitlement from the response cache.
+            // Only verified file sources can authorize locally signed assignments.
             foreach (var group in imported.Where(x => x.ActivationFileName != null)
                 .GroupBy(x => new LAKeyGeneral { ProductId = x.LicenseKey.ProductId, Key = x.LicenseKey.Key }))
             {
                 var entry = group.OrderByDescending(x => x.SignDate).First();
-                if (!entry.HasSignedAssignmentFields || entry.LicenseKey.MaxNoOfMachines < 0)
+                using (var connection = Open())
+                using (var transaction = connection.BeginTransaction(deferred: false))
                 {
-                    errors[entry.ActivationFileName] = "Local assignments require a signed machine limit and device list in the license file.";
-                    continue;
+                    var error = RegisterFile(connection, transaction, group.Key, entry);
+                    if (error != null)
+                        errors[entry.ActivationFileName] = error;
+                    else
+                    {
+                        transaction.Commit();
+                        SetFile(group.Key, entry);
+                    }
                 }
-
-                var age = DateTime.UtcNow - entry.SignDate;
-                if (age.TotalDays < 0 || age.TotalDays >= policy.CacheLength)
-                    errors[entry.ActivationFileName] = "The license file needs a current publisher signature.";
-                else if (RegisterFile(group.Key, entry))
-                    files.Add(group.Key, entry);
-                else
-                    errors[entry.ActivationFileName] = "A newer license file or a different publisher is registered for these assignments.";
             }
         }
 
@@ -73,10 +82,14 @@ namespace LicenseServer
             return command;
         }
 
-        private bool RegisterFile(LAKeyGeneral key, LAResult entry)
+        internal string RegisterFile(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key, LAResult entry)
         {
-            using (var connection = Open())
-            using (var transaction = connection.BeginTransaction(deferred: false))
+            if (!entry.HasSignedAssignmentFields || entry.LicenseKey.MaxNoOfMachines < 0)
+                return "Local assignments require a signed machine limit and device list in the license file.";
+            var age = DateTime.UtcNow - entry.SignDate;
+            if (age.TotalDays < 0 || age.TotalDays >= policy.CacheLength)
+                return "The license file needs a current publisher signature.";
+
             using (var command = Command(connection, transaction, key))
             {
                 command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(entry.SignDate));
@@ -87,7 +100,7 @@ namespace LicenseServer
                     VALUES ($product,$key,$publisher,$signed)
                     ON CONFLICT(product_id,license_key) DO UPDATE SET signed_at = excluded.signed_at
                     WHERE publisher = excluded.publisher AND signed_at <= excluded.signed_at;";
-                if (command.ExecuteNonQuery() == 0) return false;
+                if (command.ExecuteNonQuery() == 0) return "A newer license file or a different publisher is registered for these assignments.";
                 if (firstImport)
                 {
                     int unidentified = 0;
@@ -107,8 +120,7 @@ namespace LicenseServer
                         command.ExecuteNonQuery();
                     }
                 }
-                transaction.Commit();
-                return true;
+                return null;
             }
         }
 
@@ -120,23 +132,59 @@ namespace LicenseServer
 
         internal bool TryGetFile(LAKeyGeneral key, out LAResult entry) => files.TryGetValue(key, out entry);
 
-        internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating)
+        internal void SetFile(LAKeyGeneral key, LAResult entry)
         {
-            var error = CheckLicense(key, out var file, checkCapacity: true);
-            if (error != null) return Helpers.ErrorResponse(error);
-            if (!getKey && !ValidId(machineCode)) return Helpers.ErrorResponse("A named-user or device ID is required.");
-
-            var machines = Active(key, getKey ? null : machineCode).Where(device => ValidId(device.Mid))
-                .Select(device => new ActivationDataPIV3 { Mid = device.Mid, FriendlyName = device.FriendlyName,
-                    Time = Helpers.ToUnixTimestamp(device.Time.Value) }).ToList();
-            if (!getKey && machines.Count == 0) return Helpers.ErrorResponse("This named-user or device ID has no local assignment.");
-            if (getKey && floating != null)
-                machines.AddRange(floating.GetActive(key.ProductId, key.Key).Select(Helpers.FloatingResponseDevice));
-
-            return Helpers.SignLocalResponse(file, machines, policy.ServerKey, preservePublisherFields: true);
+            if (entry == null) files.Remove(key);
+            else files[key] = entry;
         }
 
-        internal string CheckLicense(LAKeyGeneral key, out LAResult entry, bool checkCapacity = false)
+        internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating)
+        {
+            using (var connection = Open())
+            using (var transaction = getKey ? null : connection.BeginTransaction(deferred: false))
+            {
+                var error = CheckLicense(connection, transaction, key, out var file, checkNamedCapacity: true);
+                if (error != null) return Helpers.ErrorResponse(error);
+                if (!getKey && !ValidId(machineCode)) return Helpers.ErrorResponse("A named-user or device ID is required.");
+
+                var seats = ReadAssignments(connection, transaction, key, getKey ? null : machineCode);
+                var machines = seats.Select(seat => seat.Device).Where(device => ValidId(device.Mid))
+                    .Select(device => new ActivationDataPIV3 { Mid = device.Mid, FriendlyName = device.FriendlyName,
+                        Time = Helpers.ToUnixTimestamp(device.Time.Value) }).ToList();
+                if (!getKey && machines.Count == 0) return Helpers.ErrorResponse("This named-user or device ID has no local assignment.");
+                if (getKey && floating != null)
+                {
+                    var leases = floating.GetActive(key.ProductId, key.Key);
+                    if (file.LicenseKey.MaxNoOfMachines > 0 && leases.Count > file.LicenseKey.MaxNoOfMachines)
+                        return Helpers.ErrorResponse("Active floating leases exceed the signed limit. Release leases or wait for them to expire.");
+                    machines.AddRange(leases.Select(Helpers.FloatingResponseDevice));
+                }
+
+                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey, preservePublisherFields: true);
+                if (!getKey)
+                {
+                    using (var command = Command(connection, transaction, key))
+                    {
+                        command.CommandText = @"UPDATE node_assignments SET last_active_at=$now
+                            WHERE product_id=$product AND license_key=$key AND machine_code=$id AND reusable_at IS NULL";
+                        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                        command.Parameters.AddWithValue("$id", machineCode);
+                        command.ExecuteNonQuery();
+                    }
+                    transaction.Commit();
+                }
+                return response;
+            }
+        }
+
+        internal string CheckLicense(LAKeyGeneral key, out LAResult entry)
+        {
+            using (var connection = Open())
+                return CheckLicense(connection, null, key, out entry, checkNamedCapacity: false);
+        }
+
+        private string CheckLicense(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key,
+            out LAResult entry, bool checkNamedCapacity)
         {
             if (!files.TryGetValue(key, out entry)) return "A verified activation file is required for this license.";
             var now = DateTime.UtcNow;
@@ -145,63 +193,109 @@ namespace LicenseServer
             if (entry.LicenseKey.Expires <= now) return "The license has expired.";
             if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate > now)
                 return "The license file needs a current publisher signature.";
-            using (var connection = Open())
-            using (var command = Command(connection, null, key))
+            using (var command = Command(connection, transaction, key))
             {
                 command.CommandText = "SELECT signed_at FROM node_license_files WHERE product_id=$product AND license_key=$key";
                 if (Convert.ToInt64(command.ExecuteScalar()) != Helpers.ToUnixTimestamp(entry.SignDate))
                     return "The activation file has been updated. Restart with the current file.";
-                if (checkCapacity && entry.LicenseKey.MaxNoOfMachines > 0)
+                if (checkNamedCapacity && entry.LicenseKey.MaxNoOfMachines > 0)
                 {
-                    command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                    command.CommandText = @"SELECT
-                        (SELECT COUNT(*) FROM floating_leases WHERE product_id=$product AND license_key=$key AND expires_at > $now)
-                        + (SELECT COUNT(*) FROM node_assignments WHERE product_id=$product AND license_key=$key AND reusable_at IS NULL)";
+                    command.CommandText = @"SELECT COUNT(*) FROM node_assignments
+                        WHERE product_id=$product AND license_key=$key AND reusable_at IS NULL";
                     if ((long)command.ExecuteScalar() > entry.LicenseKey.MaxNoOfMachines)
-                        return "Current assignments exceed the signed seat limit. Release seats before issuing new responses.";
+                        return "Current node-locked assignments exceed the signed seat limit. Release assignments before issuing new responses.";
                 }
             }
             return null;
         }
 
-        internal List<ActivationData> Active(LAKeyGeneral key, string id = null)
+        internal List<LocalSeat> Active(LAKeyGeneral key)
         {
             using (var connection = Open())
-            using (var command = Command(connection, null, key))
+                return ReadAssignments(connection, null, key, null);
+        }
+
+        internal List<LocalSeat> ReservedSeats(LAKeyGeneral key)
+        {
+            using (var connection = Open())
+                return ReadAssignments(connection, null, key, null, includeCooldown: true);
+        }
+
+        internal IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> LocallyActivatedSeats()
+        {
+            using (var connection = Open())
+            using (var command = connection.CreateCommand())
             {
-                command.CommandText = @"SELECT machine_code, assigned_at, friendly_name FROM node_assignments
-                    WHERE product_id=$product AND license_key=$key AND reusable_at IS NULL";
+                command.CommandText = @"SELECT machine_code, assigned_at, friendly_name, last_active_at, reusable_at, product_id, license_key
+                    FROM node_assignments WHERE reusable_at IS NULL AND last_active_at IS NOT NULL
+                    ORDER BY last_active_at DESC, product_id, license_key, machine_code";
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        var key = new LAKeyGeneral { ProductId = reader.GetInt32(5), Key = reader.GetString(6) };
+                        // Removing a license preserves its assignments for a later reimport.
+                        if (files.ContainsKey(key))
+                            yield return new KeyValuePair<LAKeyGeneral, LocalSeat>(key, ReadSeat(reader));
+                    }
+                }
+            }
+        }
+
+        private static List<LocalSeat> ReadAssignments(SqliteConnection connection, SqliteTransaction transaction,
+            LAKeyGeneral key, string id, bool includeCooldown = false)
+        {
+            using (var command = Command(connection, transaction, key))
+            {
+                command.CommandText = @"SELECT machine_code, assigned_at, friendly_name, last_active_at, reusable_at
+                    FROM node_assignments WHERE product_id=$product AND license_key=$key";
+                if (includeCooldown)
+                {
+                    command.CommandText += " AND (reusable_at IS NULL OR reusable_at > $now)";
+                    command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                }
+                else
+                {
+                    command.CommandText += " AND reusable_at IS NULL";
+                }
                 if (id != null)
                 {
                     command.CommandText += " AND machine_code=$id";
                     command.Parameters.AddWithValue("$id", id);
                 }
-                command.CommandText += " ORDER BY machine_code";
-                var result = new List<ActivationData>();
+                command.CommandText += " ORDER BY reusable_at, machine_code";
+                var result = new List<LocalSeat>();
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
-                        result.Add(new ActivationData { Mid = reader.GetString(0),
-                            Time = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(1)).UtcDateTime,
-                            FriendlyName = reader.IsDBNull(2) ? null : reader.GetString(2) });
+                        result.Add(ReadSeat(reader));
                 }
                 return result;
             }
         }
 
-        // Both grant paths run this count under SQLite's writer lock.
-        internal const string OccupiedSeats = @"SELECT
-            (SELECT COUNT(*) FROM floating_leases WHERE product_id=$product AND license_key=$key AND expires_at > $now)
-            + (SELECT COUNT(*) FROM node_assignments WHERE product_id=$product AND license_key=$key
-                AND (reusable_at IS NULL OR reusable_at > $now))";
+        private static LocalSeat ReadSeat(SqliteDataReader reader)
+        {
+            var device = new ActivationData
+            {
+                Mid = reader.GetString(0),
+                Time = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(1)).UtcDateTime,
+                FriendlyName = reader.IsDBNull(2) ? null : reader.GetString(2)
+            };
+            DateTime? lastActive = reader.IsDBNull(3) ? (DateTime?)null : DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(3)).UtcDateTime;
+            long? reusableAt = reader.IsDBNull(4) ? (long?)null : reader.GetInt64(4);
+            return new LocalSeat(device, lastActive, reusableAt);
+        }
 
-        internal string Change(LAKeyGeneral key, string id, bool release)
+        internal string Change(LAKeyGeneral key, string id, bool release, string friendlyName = null)
         {
             var error = CheckLicense(key, out var file);
             if (error != null) return error;
             if (!ValidId(id) && !(release && id?.StartsWith(MissingIdPrefix, StringComparison.Ordinal) == true))
                 return "Enter a valid named-user or device ID.";
-            if (release && !CooldownDays.HasValue) return "The publisher has disabled reassignment.";
+            friendlyName = string.IsNullOrWhiteSpace(friendlyName) ? null : friendlyName.Trim();
+            if (!release && friendlyName != null && (friendlyName.Length > 256 || friendlyName.Any(char.IsControl)))
+                return "Enter a friendly name of up to 256 characters on one line.";
 
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: false))
@@ -216,26 +310,36 @@ namespace LicenseServer
 
                 if (release)
                 {
-                    command.Parameters.AddWithValue("$reuse", now + (long)CooldownDays.Value * 86400);
+                    command.Parameters.AddWithValue("$reuse", now + (long)CooldownDays * 86400);
                     command.CommandText = @"UPDATE node_assignments SET reusable_at=$reuse WHERE product_id=$product
                         AND license_key=$key AND machine_code=$id AND reusable_at IS NULL";
                     if (command.ExecuteNonQuery() == 0) return "This ID has no active assignment.";
                 }
                 else
                 {
+                    command.Parameters.AddWithValue("$name", (object)friendlyName ?? DBNull.Value);
                     command.CommandText = @"SELECT reusable_at FROM node_assignments WHERE product_id=$product
                         AND license_key=$key AND machine_code=$id";
                     var reuse = command.ExecuteScalar();
-                    if (reuse == DBNull.Value) return null; // An existing assignment consumes one seat.
+                    if (reuse == DBNull.Value)
+                    {
+                        if (friendlyName == null) return null;
+                        command.CommandText = @"UPDATE node_assignments SET friendly_name=$name
+                            WHERE product_id=$product AND license_key=$key AND machine_code=$id";
+                        command.ExecuteNonQuery();
+                        transaction.Commit();
+                        return null;
+                    }
                     if (reuse != null && (long)reuse > now) return "This assignment is in its cooldown period.";
 
-                    command.CommandText = OccupiedSeats;
+                    command.CommandText = @"SELECT COUNT(*) FROM node_assignments
+                        WHERE product_id=$product AND license_key=$key AND (reusable_at IS NULL OR reusable_at > $now)";
                     if (file.LicenseKey.MaxNoOfMachines > 0 && (long)command.ExecuteScalar() >= file.LicenseKey.MaxNoOfMachines)
-                        return "All seats are assigned, floating, or in their cooldown period.";
+                        return "All node-locked seats are assigned or in their cooldown period.";
 
-                    command.CommandText = @"INSERT INTO node_assignments(product_id,license_key,machine_code,assigned_at)
-                        VALUES($product,$key,$id,$now) ON CONFLICT(product_id,license_key,machine_code)
-                        DO UPDATE SET assigned_at=excluded.assigned_at, reusable_at=NULL, friendly_name=NULL";
+                    command.CommandText = @"INSERT INTO node_assignments(product_id,license_key,machine_code,assigned_at,friendly_name)
+                        VALUES($product,$key,$id,$now,$name) ON CONFLICT(product_id,license_key,machine_code)
+                        DO UPDATE SET assigned_at=excluded.assigned_at, reusable_at=NULL, last_active_at=NULL, friendly_name=excluded.friendly_name";
                     command.ExecuteNonQuery();
                 }
                 transaction.Commit();

@@ -55,6 +55,37 @@ namespace LicenseServer
 
             var named = Program.NamedAssignments;
             var identity = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
+            var managedFile = Program.LocalFiles?.Manages(identity) == true;
+            if (managedFile)
+            {
+                if (!licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
+                {
+                    const string message = "This license is no longer loaded on this server.";
+                    ReturnResponse(ErrorResponse(message), context);
+                    return message;
+                }
+                bool uploaded = Program.LocalFiles.IsUploaded(identity);
+                if (uploaded && !Program.LocalFiles.CanUseUpload(result))
+                {
+                    const string message = "The signed configuration or uploaded license needs renewal.";
+                    ReturnResponse(ErrorResponse(message), context);
+                    return message;
+                }
+                if (uploaded && localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0)
+                    && (!result.HasSignedAssignmentFields || result.LicenseKey.MaxNoOfMachines < 0))
+                {
+                    const string message = "Local signing requires a signed device list and machine limit.";
+                    ReturnResponse(ErrorResponse(message), context);
+                    return message;
+                }
+                if ((!attemptToRefresh || (localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0)))
+                    && (DateTime.UtcNow - result.SignDate).TotalDays >= cacheLength && cacheLength > 0)
+                {
+                    const string message = "The loaded license file needs a current publisher signature.";
+                    ReturnResponse(ErrorResponse(message), context);
+                    return message;
+                }
+            }
             if (named != null)
             {
                 string error = null;
@@ -75,7 +106,7 @@ namespace LicenseServer
                     return null;
                 }
 
-                error = named.CheckLicense(identity, out result, checkCapacity: true);
+                error = named.CheckLicense(identity, out result);
                 if (error != null)
                 {
                     ReturnResponse(ErrorResponse(error), context);
@@ -116,7 +147,7 @@ namespace LicenseServer
                 }
 
                 var endpoint = context.Request.RemoteEndPoint.ToString();
-                if (result.LicenseKey.MaxNoOfMachines > 0)
+                if (result.LicenseKey.MaxNoOfMachines > 0 || !string.IsNullOrWhiteSpace(machineCode))
                 {
                     if (machineCode == null)
                     {
@@ -126,7 +157,7 @@ namespace LicenseServer
 
                     var response = floatingLeases.TryGrant(productId, licenseKey, machineCode, friendlyName,
                         endpoint, floatingTimeInterval, result.LicenseKey.MaxNoOfMachines,
-                        activation => SignFloatingResponse(result, activation, machineCode, null), shareNamedSeats: named != null);
+                        activation => SignFloatingResponse(result, activation, machineCode, null));
 
                     if (response == null)
                     {
@@ -139,13 +170,29 @@ namespace LicenseServer
                 }
                 else
                 {
-                    // Unlimited licenses issue a signed response without reserving a seat.
+                    // An unlimited request may omit its machine code. It has no identifiable user or device to track.
                     var now = DateTime.UtcNow;
                     var activation = new ActivationData { Mid = machineCode, Time = now, FloatingExpires = now.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = endpoint };
                     FloatingResult(result, activation, machineCode, context);
                 }
 
                 return $"Floating license {licenseKey} returned successfully.";
+            }
+            else if (managedFile)
+            {
+                // A manually supplied file stays authoritative and never becomes a disk-cache response.
+                if (attemptToRefresh && !Program.LocalFiles.IsUploaded(identity))
+                {
+                    try { ForwardRequest(stream, newRequest, context); return null; }
+                    catch (WebException) { /* The signed folder file can still satisfy this request. */ }
+                }
+                if (cacheLength > 0 && licenseCache.TryGetValue(key, out var file) && (DateTime.UtcNow - file.SignDate).TotalDays < cacheLength
+                    && (method == APIMethod.GetKey || (!string.IsNullOrWhiteSpace(machineCode)
+                        && file.LicenseKey.ActivatedMachines?.Any(device => device?.Mid == machineCode) == true)))
+                    ReturnResponse(file.Response, context);
+                else
+                    ReturnResponse(ErrorResponse("The loaded license file does not authorize this request or signing format."), context);
+                return null;
             }
             else if (licenseCache.TryGetValue(key, out result) && (method == APIMethod.GetKey || result?.LicenseKey?.ActivatedMachines.Any(x=> x.Mid == machineCode) == true) && cacheLength > 0)
             {
@@ -518,16 +565,32 @@ namespace LicenseServer
         internal static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate,
             string pathToFile, string publisherKey, int cacheDays, out string errorMessage)
         {
+            try
+            {
+                if (!TryReadLicenseFile(File.ReadAllText(pathToFile), Path.GetFileName(pathToFile), publisherKey,
+                    cacheDays, out var key, out var entry, out errorMessage)) return false;
+
+                if (!licenseCache.TryGetValue(key, out var previous) || previous.SignDate < entry.SignDate)
+                    licenseCache[key] = entry;
+                return true;
+            }
+            catch (Exception)
+            {
+                errorMessage = "The file could not be read as an activation file.";
+                return false;
+            }
+        }
+
+        internal static bool TryReadLicenseFile(string file, string fileName, string publisherKey, int cacheDays,
+            out LAKey key, out LAResult result, out string errorMessage)
+        {
             errorMessage = null;
+            key = default(LAKey);
+            result = null;
 
             try
             {
-                var file = System.IO.File.ReadAllText(pathToFile);
-
                 var response = Newtonsoft.Json.JsonConvert.DeserializeObject<RawResponse>(file);
-
-                LAKey key;
-                LAResult result;
                 string publisherPayload;
 
                 if (!string.IsNullOrEmpty(response.LicenseKey))
@@ -578,7 +641,7 @@ namespace LicenseServer
                     return false; 
                 }
 
-                result.ActivationFileName = Path.GetFileName(pathToFile);
+                result.ActivationFileName = fileName;
                 var fields = Newtonsoft.Json.Linq.JObject.Parse(publisherPayload);
                 var machineLimit = fields.GetValue("MaxNoOfMachines", StringComparison.OrdinalIgnoreCase);
                 var devices = fields.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase);
@@ -586,19 +649,6 @@ namespace LicenseServer
                     && (key.SignMethod == 1 || result.LicenseKey.RawResponse == null)
                     && machineLimit?.Type == Newtonsoft.Json.Linq.JTokenType.Integer
                     && (devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array || devices?.Type == Newtonsoft.Json.Linq.JTokenType.Null);
-                if (licenseCache.ContainsKey(key))
-                {
-                    if(licenseCache[key].SignDate < result.SignDate)
-                    {
-                        licenseCache[key] = result;
-                        keysToUpdate[key] = result.Response;
-                    }
-                }
-                else
-                {
-                    licenseCache.Add(key, result);
-                    keysToUpdate.TryAdd(key, result.Response);
-                }
 
             }
             catch (Exception)
@@ -751,6 +801,12 @@ namespace LicenseServer
 
         public static string LoadFromLocalCache(Dictionary<LAKey, LAResult> licenseCache, Action<string> updates, string pathToCacheFolder = null)
         {
+            return LoadFromLocalCache(licenseCache, updates, pathToCacheFolder, Program.LocalFiles);
+        }
+
+        internal static string LoadFromLocalCache(Dictionary<LAKey, LAResult> licenseCache, Action<string> updates,
+            string pathToCacheFolder, LocalLicenseFiles localFiles)
+        {
             string path = "";
 
             if (!string.IsNullOrWhiteSpace(pathToCacheFolder))
@@ -774,19 +830,25 @@ namespace LicenseServer
             int filecount = 0;
             foreach (var file in files)
             {
-                var fileContent = File.ReadAllText(file);
-                string[] extractedFileInfo = Path.GetFileName(file).Split('.');
+                var name = Path.GetFileNameWithoutExtension(file);
+                int first = name.IndexOf('.');
+                int last = name.LastIndexOf('.');
+                if (!string.Equals(Path.GetExtension(file), ".skm", StringComparison.OrdinalIgnoreCase)
+                    || first < 1 || last <= first + 1 || !int.TryParse(name.Substring(0, first), out var product)
+                    || !int.TryParse(name.Substring(last + 1), out var format) || (format != 0 && format != 1)) continue;
 
                 LicenseKey license = new LicenseKey();
                 
                 var key = new LAKey
                 {
-                    ProductId = Convert.ToInt32(extractedFileInfo[0]),
-                    Key = extractedFileInfo[1],
-                    SignMethod = Convert.ToInt32(extractedFileInfo[2])
+                    ProductId = product,
+                    Key = name.Substring(first + 1, last - first - 1),
+                    SignMethod = format
                 };
 
                 var result = new LAResult();
+                if (localFiles?.Manages(LocalLicenseFiles.Identity(key)) == true) continue;
+                var fileContent = File.ReadAllText(file);
                 result.Response = fileContent;
 
                 if (key.SignMethod == 0)

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -66,6 +67,10 @@ namespace LicenseServer.Tests
             var machine = Assert.Single(store.GetActive(1, "sample"));
             Assert.Equal("Desk", machine.FriendlyName);
             Assert.Equal("127.0.0.1:1234", machine.IP);
+            var seats = store.GetActiveByLicense();
+            var seat = Assert.Single(seats[new LAKeyGeneral { ProductId = 1, Key = "sample" }]);
+            Assert.True(seat.LastActiveUtc >= DateTimeOffset.FromUnixTimeSeconds(now).UtcDateTime);
+            Assert.Equal(DateTime.UnixEpoch.AddSeconds(100), machine.Time);
         }
 
         [Theory]
@@ -117,6 +122,42 @@ namespace LicenseServer.Tests
             store.GetActiveCounts(out var licenses, out var machines);
             Assert.Equal(3, licenses);
             Assert.Equal(3, machines);
+        }
+
+        [Fact]
+        public void OverviewShowsTheNextFiveUnexpiredLeasesAcrossLoadedLicenses()
+        {
+            var loaded = new[] { new LAKey { ProductId = 1, Key = "a" }, new LAKey { ProductId = 2, Key = "b" } };
+            string Lease(int product, string key, string id, int seconds) =>
+                store.TryGrant(product, key, id, "Desk " + id, null, seconds, 0, _ => "ok");
+            var empty = ServerPages.Overview("Test", null, 0, floating: store.ActiveByExpiry(loaded));
+            Assert.Contains("No active floating leases.", empty.Value);
+            Assert.DoesNotContain("Recent Named-User Activations", empty.Value);
+
+            for (var i = 6; i >= 1; i--)
+            {
+                var license = loaded[i % 2];
+                Assert.NotNull(Lease(license.ProductId, license.Key, "user-" + i, i * 120));
+            }
+            Assert.NotNull(Lease(3, "a", "unloaded", 30));
+            Assert.NotNull(Lease(1, "a", "released", 30));
+            Assert.True(store.Release(1, "a", "released"));
+            Assert.NotNull(Lease(2, "b", "expired", 30));
+            using (var connection = OpenDatabase())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "UPDATE floating_leases SET expires_at=1 WHERE machine_code='expired'";
+                command.ExecuteNonQuery();
+            }
+
+            var page = ServerPages.Overview("Test", null, 0, floating: store.ActiveByExpiry(loaded));
+            var rows = page.Descendants("tbody").Single().Elements("tr").ToList();
+            Assert.Equal(Enumerable.Range(1, 5).Select(i => "user-" + i), rows.Select(row => row.Element("td").Value));
+            Assert.Equal(new[] { "b", "a", "b", "a", "b" }, rows.Select(row => row.Descendants("a").Single().Value));
+            Assert.All(rows, row => Assert.StartsWith("/licenses#seats-floating-", (string)row.Descendants("a").Single().Attribute("href")));
+            Assert.Contains("Expires (UTC)", page.Value);
+            Assert.Contains("View All Licenses", page.Value);
+            Assert.Empty(page.Descendants("form"));
         }
 
         private static string Grant(FloatingLeaseStore database, string machine, int limit = 2, int product = 1, string key = "sample")

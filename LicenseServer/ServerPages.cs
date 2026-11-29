@@ -13,6 +13,7 @@ namespace LicenseServer
     {
         private static readonly string Layout = Encoding.UTF8.GetString(ReadAsset("layout.html"));
         private static readonly byte[] Styles = ReadAsset("server.css");
+        private static readonly byte[] LicenseActionsScript = ReadAsset("license-actions.js");
         private static readonly byte[] OpenSans = ReadAsset("OpenSans.ttf");
         private static readonly byte[] OpenSansLicense = ReadAsset("OpenSans-LICENSE.txt");
         private static readonly byte[] FullLogo = ReadAsset("DevolensFullLogo.svg");
@@ -24,6 +25,9 @@ namespace LicenseServer
             var response = context.Response;
             switch (context.Request.Url.LocalPath.ToLowerInvariant())
             {
+                case "/assets/license-actions.js":
+                    WriteResponse(response, "application/javascript; charset=utf-8", LicenseActionsScript);
+                    return true;
                 case "/assets/server.css":
                     WriteResponse(response, "text/css; charset=utf-8", Styles);
                     return true;
@@ -63,23 +67,30 @@ namespace LicenseServer
                 }
 
                 var counts = new XElement("dl", new XAttribute("class", "metrics"),
-                    Field("Licenses in cache", Program.licenseCache.Count),
-                    Field("Offline floating licenses", licenses),
-                    Field("Offline floating machines", machines));
+                    Field("Licenses in Cache", Program.licenseCache.Count),
+                    Field("Offline Floating Licenses", licenses),
+                    Field("Offline Floating Machines", machines));
 
                 WritePage(response, "/stats", "Statistics", Panel(null, counts));
             }
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
-                var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments);
+                var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments,
+                    Program.LocalFiles, Program.localFloatingServer ? Program.FloatingLeases : null);
+                var canImport = Program.LocalFiles?.CanImport == true && !string.IsNullOrWhiteSpace(AdminPassword);
                 var change = context.Request.QueryString["change"];
                 if (Program.NamedAssignments != null && (change == "assigned" || change == "released"))
                 {
                     licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
-                        change == "assigned" ? "Seat assigned." : "Seat released."));
+                        change == "assigned" ? "Seat assigned." : "Assignment removed."));
                 }
-                licenses.AddFirst(new XElement("p", new XAttribute("class", "license-list-description"),
-                    "This list shows the licenses currently loaded on this server."));
+                if (change == "imported" || change == "removed")
+                    licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
+                        change == "imported" ? "License file imported." : "Uploaded license removed."));
+                licenses.AddFirst(new XElement("div", new XAttribute("class", "license-toolbar"),
+                    new XElement("p", new XAttribute("class", "license-list-description"), "Licenses currently loaded on this server."),
+                    canImport ? ImportLicenseControl() : null));
+                licenses.Add(new XElement("script", new XAttribute("src", "/assets/license-actions.js"), new XAttribute("defer", "defer"), string.Empty));
                 WritePage(response, "/licenses", "Licenses", licenses);
             }
             else if (path.StartsWith("/report/floatingusage", StringComparison.OrdinalIgnoreCase))
@@ -88,11 +99,14 @@ namespace LicenseServer
             }
             else
             {
-                WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry, Program.LicenseFileErrors.Count));
+                var floating = Program.localFloatingServer ? Program.FloatingLeases.ActiveByExpiry(Program.licenseCache.Keys) : null;
+                WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry, Program.LicenseFileErrors.Count,
+                    Program.NamedAssignments, floating));
             }
         }
 
-        internal static XElement Overview(string configurationSource, DateTimeOffset? signedExpiry, int licenseFileErrorCount)
+        internal static XElement Overview(string configurationSource, DateTimeOffset? signedExpiry, int licenseFileErrorCount,
+            NodeLockedAssignments named = null, IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> floating = null)
         {
             var cacheLength = "Disabled";
             if (Program.cacheLength > 0)
@@ -101,34 +115,70 @@ namespace LicenseServer
             }
 
             var settings = new XElement("dl", new XAttribute("class", "settings"),
-                Field("Configuration source", configurationSource),
-                Field("Offline mode", Program.attemptToRefresh ? "Disabled" : "Enabled"),
-                Field("Local floating licensing", Program.localFloatingServer ? "Enabled" : "Disabled"),
-                Field("Local node-locked assignments", Program.NamedAssignments == null ? "Disabled" : "Enabled"),
-                Field("Cache length", cacheLength));
+                Field("Configuration Source", configurationSource),
+                Field("Offline Mode", Program.attemptToRefresh ? "Disabled" : "Enabled"),
+                Field("Local Floating Licensing", floating == null ? "Disabled" : "Enabled"),
+                Field("Local Node-Locked Assignments", named == null ? "Disabled" : "Enabled"),
+                Field("Cache Length", cacheLength));
 
             if (signedExpiry.HasValue)
             {
                 var expiryUtc = signedExpiry.Value.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
-                settings.Add(Field("Configuration expires", expiryUtc));
+                settings.Add(Field("Configuration Expires", expiryUtc));
             }
 
             var server = new XElement("dl", new XAttribute("class", "settings"),
                 Field("Version", Program.versionInfo),
-                Field("Listening port", Program.port));
+                Field("Listening Port", Program.port));
 
             var overview = new XElement("div", new XAttribute("class", "overview"),
                 Panel("Configuration in Use", settings), Panel("Server", server));
+
+            if (floating != null)
+                overview.Add(OverviewSeats(floating, floating: true));
+            if (named != null)
+                overview.Add(OverviewSeats(named.LocallyActivatedSeats(), floating: false));
 
             if (licenseFileErrorCount > 0)
             {
                 var subject = licenseFileErrorCount == 1 ? "1 license file or folder" : $"{licenseFileErrorCount} license files or folders";
                 overview.AddFirst(new XElement("p", new XAttribute("class", "startup-notice"),
                     $"{subject} could not be loaded at startup. ",
-                    new XElement("a", new XAttribute("href", "/licenses#" + LicenseFileErrorsId), "View details")));
+                    new XElement("a", new XAttribute("href", "/licenses#" + LicenseFileErrorsId), "View Details")));
             }
 
             return overview;
+        }
+
+        private static XElement OverviewSeats(IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> seats, bool floating)
+        {
+            const int limit = 5;
+            var sample = seats.Take(limit + 1).ToList();
+            var title = floating ? "Active Floating Leases" : "Recent Named-User Activations";
+            var panel = new XElement("section", new XAttribute("class", "panel seat-overview"), new XElement("h2", title));
+            if (sample.Count == 0)
+            {
+                panel.Add(new XElement("p", floating ? "No active floating leases." : "No current named-user assignments have activated on this server."));
+                return panel;
+            }
+
+            var headers = new[] { "User or Device ID", "Friendly Name", "Product ID", "License Key",
+                floating ? "Expires (UTC)" : "Last Activation (UTC)" };
+            panel.Add(Table(headers, sample.Take(limit).Select(pair =>
+            {
+                var seat = pair.Value;
+                var link = new XElement("a", new XAttribute("href", "/licenses#" + SeatSectionId(pair.Key, floating)),
+                    new XElement("code", SeatText(pair.Key.Key)));
+                return new XElement("tr", new XElement("td", SeatDeviceId(seat, floating)),
+                    new XElement("td", SeatText(seat.Device.FriendlyName)), new XElement("td", pair.Key.ProductId),
+                    new XElement("td", link), new XElement("td", LicenseDate(floating ? seat.Device.FloatingExpires : seat.LastActiveUtc, includeTime: true)));
+            })));
+            if (sample.Count > limit)
+                panel.Add(new XElement("p", new XAttribute("class", "overview-more"), floating
+                    ? $"Showing the next {limit} leases to expire. " : $"Showing the {limit} most recent activations. ",
+                    new XElement("a", new XAttribute("href", "/licenses"), "View All Licenses")));
+
+            return panel;
         }
 
         private static XElement FloatingUsage(HttpListenerContext context)
@@ -172,12 +222,12 @@ namespace LicenseServer
         internal static XElement FloatingUsageSummary(AuditLog report)
         {
             var capacity = new XElement("dl", new XAttribute("class", "metrics"),
-                Field("Maximum machines", report.MaxNoOfMachines),
-                Field("Available seats", report.MaxNoOfMachines - report.UsedFloatingLicenses));
+                Field("Maximum Machines", report.MaxNoOfMachines),
+                Field("Available Seats", report.MaxNoOfMachines - report.UsedFloatingLicenses));
 
             var events = report.Logs.Count == 0
                 ? new XElement("p", "No floating license events in the last 24 hours.")
-                : Table(new[] { "Time (UTC)", "Event", "Available seats", "Machine ID" }, report.Logs.Select(entry =>
+                : Table(new[] { "Time (UTC)", "Event", "Available Seats", "Machine ID" }, report.Logs.Select(entry =>
                     new XElement("tr",
                         new XElement("td", entry.Time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
                         new XElement("td", entry.Action),

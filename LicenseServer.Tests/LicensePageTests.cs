@@ -69,7 +69,7 @@ namespace LicenseServer.Tests
             Assert.Contains("F3 On", card.Value);
             Assert.Contains("F4 Off", card.Value);
             Assert.Contains(card.Descendants("li"), li => li.Value == "VoiceRecord" && li.Element("ul") != null);
-            Assert.Contains("Device activations (2)", card.Value);
+            Assert.Contains("Device Activations (2)", card.Value);
             var rows = card.Descendants("tbody").Single().Elements("tr").ToList();
             Assert.Equal(2, rows.Count);
             Assert.Equal("device-1", rows[0].Element("td").Value);

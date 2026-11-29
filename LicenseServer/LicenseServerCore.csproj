@@ -45,7 +45,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LicenseServer.Tests" />
-    <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
+    <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\license-actions.js;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
       <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

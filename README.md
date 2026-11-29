@@ -138,6 +138,9 @@ C:\> LicenseServer.exe 8080 10 work-offline "C:\Users\User Name\Downloads";"C:\t
 ```
 
 ##### Floating licenses offline
+
+On the local **Licenses** page, expand a license to see its active floating leases, with the user or device ID, optional friendly name and expiry. The server stores identified leases in `license-service.sqlite`, including leases on unlimited licenses. To display a person's name, the application can send it as `FriendlyName` when activating. Released and expired leases leave the active list.
+
 If you want to use [floating licensing](https://help.cryptolens.io/licensing-models/floating) in offline mode (for example, to restrict the maximum number of containers a user can start), it can be done as follows:
 
 1. Visit [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver) and copy the "License server configuration" and "RSA Public Key".
@@ -176,15 +179,29 @@ var result = Key.GetKey(token: "", productId: 3349, key: "", LicenseServerUrl: "
 var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
 
+##### Import and Remove License Files
+
+With a current signed configuration, a publisher public key and a positive cache length, set `LICENSE_SERVER_ADMIN_PASSWORD` and restart the server to enable file management. With Docker Compose, apply the environment change with `docker compose up -d`. Use HTTPS for remote administration.
+
+On **Licenses**, open **Import License File**, select a signed `.skm` file and enter the administrator password. The server verifies the signature, saves the original file in `license-service.sqlite`, and loads it immediately. Import a more recently signed file for the same product and key to replace it. To delete the upload, expand the license and select **Remove Uploaded License**. Replacement and removal preserve local seat history and assignments. Previously issued client responses follow the application's signature freshness policy.
+
+Files placed in the activation folder are read into memory at startup. SQLite records their product and key so an old response cache cannot restore a removed file. Replace or remove those files in their folder, then restart the server. If the same license exists in both locations, the folder takes priority and the dashboard identifies the unused upload. The signed server configuration still comes from your deployment settings.
+
 ##### Named Users and Node-Locked Devices Offline
 
-Enable **Allow Local Node-Locked Activations** when generating the signed server configuration. Set a positive cache length. Leave the reassignment cooldown blank to make assignments permanent, enter `0` for immediate seat reuse, or enter the number of days a released seat must be held.
+The **Licenses** page shows each license's named-user assignments separately from its floating leases. An administrator can enter a friendly name when assigning a user or device. The ID and friendly name are stored together in SQLite. On **Overview**, **Active Floating Leases** shows the next five leases to expire, and **Recent Named-User Activations** shows the five most recently active assignments. Select a license key to open its full list.
+
+Enable **Allow Local Node-Locked Activations** when generating the signed server configuration. Set a positive cache length. Leave the reassignment cooldown blank or enter `0` to reuse a seat immediately after removal. Enter a positive number to hold the seat for that many days.
 
 1. Put the publisher-signed license file in the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
 2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
-3. Point the application at the local server, use `SignMethod=1`, and verify the response with the local server public key shown on the configuration page. A regular activation checks an existing assignment. The administrator assigns or releases seats.
+3. Point the application at the local server, use `SignMethod=1`, and verify the response with the local server public key shown on the configuration page.
 
-For example, a five-seat license with three assigned users starts with two available seats. Active floating leases also consume seats when both modes are enabled. A release stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
+To remove a user or device, open its license, select **Remove Assignment** beside the ID, and enter the administrator password. With a positive cooldown, the assignment ends immediately and the seat still counts toward the limit until the time shown under **Seats in Cooldown**. Other available seats can be assigned during that time.
+
+With **Allow Local Node-Locked Activations** enabled, the server handles `Activate`, `GetKey` and `Deactivate` locally, regardless of the general offline-mode setting. A regular `Activate` requires an assigned device or user ID. An unknown license or unassigned ID returns a local error. `GetKey` lists the current assignments and, when local floating licensing is enabled, active floating leases. Only the site administrator can release a named assignment. To release a local floating lease, call `Deactivate` with `Floating=true`.
+
+With both modes enabled, a five-seat license allows five node-locked assignments and five concurrent floating leases. Releasing a node-locked seat stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
 
 ##### Usage-based licensing offline
 If the license server is set to work offline, it is still possible to collect information about usage (that is stored in data objects) and bill your clients for it.

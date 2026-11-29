@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using SKM.V3;
 
@@ -42,7 +43,7 @@ namespace LicenseServer
         // Sign inside the transaction so a signing failure cannot reserve a seat.
         // The caller receives the response only after the grant is durable.
         internal string TryGrant(int productId, string licenseKey, string machineCode, string friendlyName,
-            string remoteEndpoint, int durationSeconds, int seatLimit, Func<ActivationData, string> sign, bool shareNamedSeats = false)
+            string remoteEndpoint, int durationSeconds, int seatLimit, Func<ActivationData, string> sign)
         {
             using (var connection = new SqliteConnection(connectionString))
             {
@@ -60,7 +61,7 @@ namespace LicenseServer
                     command.Parameters.AddWithValue("$machine", machineCode);
                     command.Parameters.AddWithValue("$now", now);
                     command.CommandText = @"
-                        SELECT activated_at, expires_at FROM floating_leases
+                        SELECT activated_at, expires_at, friendly_name FROM floating_leases
                         WHERE product_id = $product AND license_key = $key
                           AND machine_code = $machine AND expires_at > $now;";
                     bool renewing;
@@ -72,6 +73,8 @@ namespace LicenseServer
                             activatedAt = reader.GetInt64(0);
                             // An earlier signed response can still be valid until its original expiry.
                             expiresAt = Math.Max(expiresAt, reader.GetInt64(1));
+                            if (string.IsNullOrWhiteSpace(friendlyName) && !reader.IsDBNull(2))
+                                friendlyName = reader.GetString(2);
                         }
                     }
 
@@ -81,12 +84,16 @@ namespace LicenseServer
                             DELETE FROM floating_leases
                             WHERE product_id = $product AND license_key = $key AND expires_at <= $now;";
                         command.ExecuteNonQuery();
-                        command.CommandText = shareNamedSeats ? NodeLockedAssignments.OccupiedSeats : @"
-                            SELECT COUNT(*) FROM floating_leases WHERE product_id = $product AND license_key = $key;";
-                        if ((long)command.ExecuteScalar() >= seatLimit)
-                        {
-                            return null;
-                        }
+                    }
+
+                    if (seatLimit > 0)
+                    {
+                        // Exclude this device so it can renew at capacity. A lower license limit applies to renewals too.
+                        command.CommandText = @"
+                            SELECT COUNT(*) FROM floating_leases
+                            WHERE product_id = $product AND license_key = $key
+                              AND expires_at > $now AND machine_code <> $machine;";
+                        if ((long)command.ExecuteScalar() >= seatLimit) return null;
                     }
 
                     command.CommandText = @"
@@ -111,27 +118,49 @@ namespace LicenseServer
 
         internal List<ActivationData> GetActive(int productId, string licenseKey)
         {
+            var key = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
+            return ReadActive(key).Select(pair => pair.Value.Device).ToList();
+        }
+
+        internal ILookup<LAKeyGeneral, LocalSeat> GetActiveByLicense() =>
+            ReadActive(null).ToLookup(pair => pair.Key, pair => pair.Value);
+
+        internal IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> ActiveByExpiry(IEnumerable<LAKey> loadedLicenses)
+        {
+            var loaded = new HashSet<LAKeyGeneral>(loadedLicenses.Select(LocalLicenseFiles.Identity));
+            return ReadActive(null, byExpiry: true).Where(pair => loaded.Contains(pair.Key));
+        }
+
+        private IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> ReadActive(LAKeyGeneral? license, bool byExpiry = false)
+        {
             using (var connection = new SqliteConnection(connectionString))
             using (var command = connection.CreateCommand())
             {
                 connection.Open();
                 command.CommandText = @"
-                    SELECT machine_code, friendly_name, remote_endpoint, activated_at, expires_at
-                    FROM floating_leases WHERE product_id = $product AND license_key = $key AND expires_at > $now;";
-                command.Parameters.AddWithValue("$product", productId);
-                command.Parameters.AddWithValue("$key", licenseKey);
+                    SELECT machine_code, friendly_name, remote_endpoint, activated_at, expires_at, product_id, license_key, last_renewed_at
+                    FROM floating_leases WHERE expires_at > $now";
+                if (license.HasValue)
+                {
+                    command.CommandText += " AND product_id = $product AND license_key = $key";
+                    command.Parameters.AddWithValue("$product", license.Value.ProductId);
+                    command.Parameters.AddWithValue("$key", license.Value.Key);
+                }
+                command.CommandText += byExpiry ? " ORDER BY expires_at, product_id, license_key, machine_code"
+                    : " ORDER BY product_id, license_key, machine_code";
                 command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
-                var machines = new List<ActivationData>();
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
                     {
-                        machines.Add(Activation(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
-                            reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4)));
+                        var key = new LAKeyGeneral { ProductId = reader.GetInt32(5), Key = reader.GetString(6) };
+                        var device = Activation(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                            reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4));
+                        var lastActive = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(7)).UtcDateTime;
+                        yield return new KeyValuePair<LAKeyGeneral, LocalSeat>(key, new LocalSeat(device, lastActive));
                     }
                 }
-                return machines;
             }
         }
 

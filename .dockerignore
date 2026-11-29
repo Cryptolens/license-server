@@ -8,6 +8,7 @@ LicenseServer/**
 !LicenseServer/Web/
 !LicenseServer/Web/layout.html
 !LicenseServer/Web/server.css
+!LicenseServer/Web/license-actions.js
 !LicenseServer/Web/DevolensFullLogo.svg
 !LicenseServer/Web/DevolensCircleLogo.svg
 !LicenseServer/Web/favicon.ico

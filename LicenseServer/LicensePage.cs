@@ -15,9 +15,10 @@ namespace LicenseServer
         private const string LicenseFileErrorsId = "license-file-errors";
 
         internal static XElement LicenseList(IEnumerable<LAResult> entries, IDictionary<string, string> fileErrors,
-            NodeLockedAssignments named = null)
+            NodeLockedAssignments named = null, LocalLicenseFiles localFiles = null, FloatingLeaseStore floating = null)
         {
             var content = new XElement("div", new XAttribute("class", "license-list"));
+            var floatingByLicense = floating?.GetActiveByLicense();
             // A license can be cached in both signing formats. Display its newest copy.
             var licenses = entries.GroupBy(entry => new { entry.LicenseKey.ProductId, entry.LicenseKey.Key })
                 .OrderBy(group => group.Key.ProductId).ThenBy(group => group.Key.Key, StringComparer.Ordinal);
@@ -25,11 +26,12 @@ namespace LicenseServer
             foreach (var group in licenses)
             {
                 var key = new LAKeyGeneral { ProductId = group.Key.ProductId, Key = group.Key.Key };
+                var leases = floatingByLicense?[key].ToList();
                 if (named != null && named.TryGetFile(key, out var managed))
-                    content.Add(LicenseCard(managed, named));
+                    content.Add(LicenseCard(managed, named, localFiles, leases));
                 else
                     content.Add(LicenseCard(group.OrderByDescending(item => item.SignDate)
-                        .ThenByDescending(item => item.ActivationFileName != null).First(), null));
+                        .ThenByDescending(item => item.ActivationFileName != null).First(), null, localFiles, leases));
             }
 
             if (!content.HasElements)
@@ -37,9 +39,21 @@ namespace LicenseServer
                 content.Add(Panel(null, new XElement("p", "No licenses are loaded on this server.")));
             }
 
+            if (localFiles != null && localFiles.Unavailable.Count > 0)
+            {
+                var uploads = new XElement("div");
+                foreach (var pair in localFiles.Unavailable)
+                {
+                    uploads.Add(new XElement("section", new XElement("h3", localFiles.StoredName(pair.Key)),
+                        new XElement("p", $"Product {pair.Key.ProductId} / ", new XElement("code", pair.Key.Key)),
+                        new XElement("p", pair.Value), RemoveLicenseControl(pair.Key)));
+                }
+                content.Add(Panel("Uploads Not in Use", uploads));
+            }
+
             if (fileErrors.Count > 0)
             {
-                var errorPanel = Panel("Files that could not be loaded", Table(new[] { "File or folder", "Reason" },
+                var errorPanel = Panel("Files That Could Not Be Loaded", Table(new[] { "File or Folder", "Reason" },
                     fileErrors.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new XElement("tr",
                         new XElement("td", Path.GetFileName(pair.Key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))),
                         new XElement("td", pair.Value)))));
@@ -49,36 +63,50 @@ namespace LicenseServer
             return content;
         }
 
-        private static XElement LicenseCard(LAResult entry, NodeLockedAssignments named)
+        private static XElement LicenseCard(LAResult entry, NodeLockedAssignments named, LocalLicenseFiles localFiles, List<LocalSeat> leases)
         {
             var license = entry.LicenseKey;
             var key = new LAKeyGeneral { ProductId = license.ProductId, Key = license.Key };
+            var uploaded = localFiles?.IsUploaded(key) == true;
             XElement SummaryField(string label, object value) => new XElement("span",
                 new XElement("span", new XAttribute("class", "summary-label"), label), value);
 
-            var summary = new XElement("summary",
-                SummaryField("License key", new XElement("code", license.Key)),
+            var reserved = named?.ReservedSeats(key);
+            var assignments = reserved?.Where(seat => !seat.ReusableAtUnixSeconds.HasValue).ToList();
+            var cooldown = reserved?.Where(seat => seat.ReusableAtUnixSeconds.HasValue).ToList();
+            var keySummary = SummaryField("License Key", new XElement("code", license.Key));
+            var counts = new List<string>();
+            if (assignments != null) counts.Add(assignments.Count + " assigned");
+            if (cooldown?.Count > 0) counts.Add(cooldown.Count + " in cooldown");
+            if (leases != null) counts.Add(leases.Count + " floating");
+            if (counts.Count > 0)
+                keySummary.Add(new XElement("span", new XAttribute("class", "license-seat-counts"), string.Join(" · ", counts)));
+
+            var summary = new XElement("summary", keySummary,
                 SummaryField("Product ID", license.ProductId),
                 SummaryField("Expires", LicenseDate(license.Expires)),
-                SummaryField("Source", entry.ActivationFileName ?? "Server cache"),
+                SummaryField("Source", entry.ActivationFileName == null ? "Server cache" :
+                    (uploaded ? "Local database / " : "Folder / ") + entry.ActivationFileName),
                 new XElement("span", new XAttribute("class", "license-toggle"), "Details"));
 
             var properties = new XElement("dl", new XAttribute("class", "license-properties"),
                 Field("License ID", license.ID),
                 Field("Created", LicenseDate(license.Created)),
-                Field("Last signed (UTC)", LicenseDate(entry.SignDate, includeTime: true)),
-                Field("License period (days)", license.Period),
-                Field("Machine limit", license.MaxNoOfMachines == 0 ? "Unlimited" : license.MaxNoOfMachines.ToString(CultureInfo.InvariantCulture)),
-                Field("Trial activation", license.TrialActivation ? "Enabled" : "Disabled"),
+                Field("Last Signed (UTC)", LicenseDate(entry.SignDate, includeTime: true)),
+                Field("License Period (days)", license.Period),
+                Field("Machine Limit", license.MaxNoOfMachines == 0 ? "Unlimited" : license.MaxNoOfMachines.ToString(CultureInfo.InvariantCulture)),
+                Field("Trial Activation", license.TrialActivation ? "Enabled" : "Disabled"),
                 Field("Blocked", license.Block ? "Yes" : "No"));
             if (license.Customer != null) properties.Add(Field("Customer ID", license.Customer.Id));
-            if (license.GlobalId > 0) properties.Add(Field("Global license ID", license.GlobalId));
+            if (license.GlobalId > 0) properties.Add(Field("Global License ID", license.GlobalId));
 
             return new XElement("details", new XAttribute("class", "license-card"), summary,
                 new XElement("div", new XAttribute("class", "license-body"),
-                    new XElement("section", new XElement("h2", "License details"), properties),
-                    LicenseFeatures(license), DeviceActivations(named == null ? license.ActivatedMachines : named.Active(key), named != null),
-                    named == null ? null : AssignmentControls(named, key)));
+                    assignments == null ? null : AssignedSeats(assignments, cooldown, named, key, license.MaxNoOfMachines),
+                    leases == null ? null : FloatingSeats(leases, key),
+                    new XElement("section", new XElement("h2", "License Details"), properties),
+                    LicenseFeatures(license), assignments == null ? DeviceActivations(license.ActivatedMachines) : null,
+                    uploaded ? RemoveLicenseControl(key) : null));
         }
 
         private static XElement LicenseFeatures(LicenseKey license)
@@ -92,7 +120,7 @@ namespace LicenseServer
             var named = license.DataObjects?.FirstOrDefault(item => item?.Name == "cryptolens_features");
             if (named == null) return section;
 
-            section.Add(new XElement("h3", "Named features"));
+            section.Add(new XElement("h3", "Named Features"));
             try
             {
                 using (var reader = new JsonTextReader(new StringReader(named.StringValue ?? "")) { MaxDepth = 64, DateParseHandling = DateParseHandling.None })
@@ -129,7 +157,7 @@ namespace LicenseServer
             return list;
         }
 
-        private static XElement DeviceActivations(IEnumerable<ActivationData> devices, bool managed)
+        private static XElement DeviceActivations(IEnumerable<ActivationData> devices)
         {
             var activations = (devices ?? Enumerable.Empty<ActivationData>())
                 .Where(device => device != null
@@ -138,25 +166,94 @@ namespace LicenseServer
                 .OrderBy(device => string.IsNullOrWhiteSpace(device.Mid))
                 .ThenBy(device => device.Mid, StringComparer.Ordinal).ToList();
 
-            var section = new XElement("section", new XElement("h2", (managed ? "Local assignments (" : "Device activations (") + activations.Count + ")"));
+            var section = new XElement("section", new XElement("h2", $"Device Activations ({activations.Count})"));
             if (activations.Count == 0)
             {
-                section.Add(new XElement("p", managed ? "No users or devices are assigned." : "No device activations listed in this license."));
+                section.Add(new XElement("p", "No device activations listed in this license."));
                 return section;
             }
 
-            section.Add(Table(new[] { "Device ID", "Device name", "Activated (UTC)" }, activations.Select(device =>
+            section.Add(Table(new[] { "Device ID", "Device Name", "Activated (UTC)" }, activations.Select(device =>
             {
-                object deviceId = string.IsNullOrWhiteSpace(device.Mid) ? (object)"Not provided" : new XElement("code", device.Mid);
-                if (managed && !NodeLockedAssignments.ValidId(device.Mid))
-                {
-                    deviceId = new XElement("span", "ID not provided. Seat reference ", new XElement("code", device.Mid));
-                }
+                object deviceId = string.IsNullOrWhiteSpace(device.Mid) ? (object)"Not provided" : new XElement("code", SeatText(device.Mid));
                 return new XElement("tr", new XElement("td", deviceId),
-                    new XElement("td", string.IsNullOrWhiteSpace(device.FriendlyName) ? "Not provided" : device.FriendlyName),
+                    new XElement("td", SeatText(device.FriendlyName)),
                     new XElement("td", LicenseDate(device.Time, includeTime: true)));
             })));
             return section;
+        }
+
+        private static XElement AssignedSeats(List<LocalSeat> seats, List<LocalSeat> held, NodeLockedAssignments named, LAKeyGeneral key, int limit)
+        {
+            var sectionId = SeatSectionId(key);
+            var adminEnabled = !string.IsNullOrWhiteSpace(AdminPassword);
+            var error = adminEnabled ? named.CheckLicense(key, out _) : null;
+            var canManage = adminEnabled && error == null;
+            Func<LocalSeat, XElement> remove = null;
+            if (canManage)
+                remove = seat => RemoveAssignmentControl(key, seat, named.CooldownDays);
+
+            var used = seats.Count + held.Count;
+            return new XElement("section", new XAttribute("id", sectionId),
+                new XElement("div", new XAttribute("class", "seat-heading"),
+                    new XElement("h2", $"Assigned Users and Devices ({seats.Count})"),
+                    canManage ? AssignSeatControl(key, sectionId) : null),
+                error == null ? null : new XElement("p", error),
+                limit > 0 ? new XElement("p", new XAttribute("class", "seat-note"),
+                    $"{used} of {limit} node-locked seats in use. {Math.Max(0, limit - used)} available.") : null,
+                seats.Count == 0 ? new XElement("p", "No one has been assigned a seat on this license.")
+                    : SeatTable(seats, floating: false, remove: remove),
+                held.Count == 0 ? null : SeatsInCooldown(held));
+        }
+
+        private static XElement SeatsInCooldown(List<LocalSeat> held)
+        {
+            return new XElement("details", new XAttribute("class", "seat-cooldown"),
+                new XElement("summary", $"Seats in Cooldown ({held.Count})"),
+                Table(new[] { "User or Device ID", "Friendly Name", "Available Again (UTC)" }, held.Select(seat =>
+                {
+                    var timestamp = seat.ReusableAtUnixSeconds.Value;
+                    var available = timestamp > DateTimeOffset.MaxValue.ToUnixTimeSeconds() ? "After year 9999"
+                        : DateTimeOffset.FromUnixTimeSeconds(timestamp).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    return new XElement("tr", new XElement("td", SeatDeviceId(seat, floating: false)),
+                        new XElement("td", SeatText(seat.Device.FriendlyName)), new XElement("td", available));
+                })));
+        }
+
+        private static XElement FloatingSeats(List<LocalSeat> seats, LAKeyGeneral key)
+        {
+            return new XElement("section", new XAttribute("id", SeatSectionId(key, floating: true)),
+                new XElement("h2", $"Active Floating Leases ({seats.Count})"),
+                seats.Count == 0 ? new XElement("p", "No users or devices currently hold a floating lease.")
+                    : SeatTable(seats, floating: true));
+        }
+
+        private static XElement SeatDeviceId(LocalSeat seat, bool floating)
+        {
+            return floating || NodeLockedAssignments.ValidId(seat.Device.Mid)
+                ? new XElement("code", SeatText(seat.Device.Mid)) : new XElement("span", "Not provided");
+        }
+
+        private static XElement SeatTable(List<LocalSeat> seats, bool floating, Func<LocalSeat, XElement> remove = null)
+        {
+            var columns = new List<string> { "User or Device ID", "Friendly Name", "Last Active (UTC)", floating ? "Expires (UTC)" : "Assigned (UTC)" };
+            if (remove != null) columns.Add("Action");
+            return Table(columns.ToArray(), seats.Select(seat =>
+            {
+                var device = seat.Device;
+                return new XElement("tr", new XElement("td", SeatDeviceId(seat, floating)),
+                    new XElement("td", SeatText(device.FriendlyName)),
+                    new XElement("td", seat.LastActiveUtc.HasValue ? LicenseDate(seat.LastActiveUtc, includeTime: true) : "Not recorded"),
+                    new XElement("td", LicenseDate(floating ? device.FloatingExpires : device.Time, includeTime: true)),
+                    remove == null ? null : new XElement("td", remove(seat)));
+            }));
+        }
+
+        private static string SeatText(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Not provided";
+            try { return System.Xml.XmlConvert.VerifyXmlChars(value); }
+            catch (System.Xml.XmlException) { return "Invalid text"; }
         }
 
         private static string LicenseDate(DateTime? value, bool includeTime = false)

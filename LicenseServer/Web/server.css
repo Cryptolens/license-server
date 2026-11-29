@@ -23,17 +23,37 @@ header { background: #fff; }
 .brand { gap: 14px; color: #323232; font-weight: 600; text-decoration: none; }
 .brand img { width: 8rem; height: auto; }
 .brand span { border-left: 1px solid #d8d5e2; padding-left: 14px; }
-.docs {
-    border: 1px solid #482bd5;
+/* Devolens product page buttons, bundled here for offline use. */
+.btn, .license-form input::file-selector-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    padding: 8px 16px;
+    border: 1px solid transparent;
     border-radius: 6px;
-    padding: 7px 12px;
-    color: #220999;
+    font-family: inherit;
     font-size: .875rem;
     font-weight: 600;
+    line-height: 1.42857;
+    text-align: center;
     text-decoration: none;
+    cursor: pointer;
 }
-.docs:hover { border-color: #220999; background: #f4f5f4; }
-.docs span { margin-left: 3px; }
+.btn-primary { background: #482bd5; border-color: #482bd5; color: #fff; }
+.btn-primary:not(:disabled):is(:hover, :focus, :active) { background: #220999; border-color: #220999; }
+.btn-default, .license-form input::file-selector-button { background: #fff; border-color: #482bd5; color: #220999; }
+.btn-default:hover, .license-form input::file-selector-button:hover { border-color: #220999; }
+.btn-default:is(:focus, :active), details[open] > summary.btn-default {
+    outline: 2px solid #482bd5;
+    outline-offset: -1px;
+}
+.btn-danger { background: #b42318; border-color: #b42318; color: #fff; }
+.btn-danger:is(:hover, :focus, :active) { background: #9f1b14; border-color: #9f1b14; }
+.btn:focus-visible { outline: 2px solid #482bd5; outline-offset: 2px; }
+.btn:disabled { opacity: .65; cursor: not-allowed; }
+.btn-small { min-height: 32px; padding: 4px 10px; white-space: nowrap; }
+.docs { gap: 4px; }
 a:focus-visible { outline: 3px solid #482bd5; outline-offset: 3px; }
 nav { border-block: 1px solid #e3e1e9; }
 .tabs { gap: 24px; }
@@ -61,6 +81,8 @@ h2 { margin: 0 0 16px; font-size: 1.25rem; }
 .panel + .panel { margin-top: 16px; }
 .overview { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; align-items: start; }
 .overview .panel { margin: 0; }
+.seat-overview { grid-column: 1 / -1; }
+.overview-more { margin-top: 12px; font-size: .875rem; }
 .startup-notice {
     grid-column: 1 / -1;
     padding: 12px 16px;
@@ -93,7 +115,21 @@ code { font-family: Consolas, Menlo, monospace; overflow-wrap: anywhere; }
 dd, td { font-variant-numeric: tabular-nums; }
 
 .license-list { display: grid; gap: 16px; }
+.license-toolbar, .seat-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .license-list-description { margin: 0; color: #535564; }
+.seat-heading { margin-bottom: 12px; }
+.seat-heading h2 { margin: 0; }
+.seat-note { margin-bottom: 8px; color: #535564; font-size: .875rem; }
+.seat-cooldown { margin-top: 14px; }
+.seat-cooldown > summary { width: fit-content; color: #220999; font-weight: 600; cursor: pointer; }
+.seat-cooldown[open] > summary { margin-bottom: 6px; }
+.license-action > summary { list-style: none; }
+.license-action > summary::-webkit-details-marker { display: none; }
+.license-action > .license-form { margin-top: 12px; }
+.license-body > :is(.license-action, .btn) { margin-top: 20px; }
+.license-list [role="status"]:not(:empty):not(.action-feedback) {
+    margin-bottom: 4px; padding: 8px 12px; border-left: 3px solid #408457; background: #edf6ef;
+}
 .license-card { min-width: 0; border: 1px solid #dfe0e8; border-radius: 6px; background: #fff; }
 .license-card > summary {
     display: grid;
@@ -105,10 +141,11 @@ dd, td { font-variant-numeric: tabular-nums; }
     cursor: pointer;
     overflow-wrap: anywhere;
 }
-.license-card summary::-webkit-details-marker { display: none; }
+.license-card > summary::-webkit-details-marker { display: none; }
 .license-card > summary:hover { background: #f8f7fc; }
 .license-card > summary:focus-visible { outline: 3px solid #482bd5; outline-offset: 2px; }
 .summary-label { display: block; margin-bottom: 3px; color: #535564; font-size: .8125rem; }
+.license-seat-counts { display: block; margin-top: 3px; color: #535564; font-size: .8125rem; }
 .license-toggle { color: #220999; font-size: .875rem; font-weight: 600; }
 .license-toggle::after {
     display: inline-block;
@@ -152,7 +189,27 @@ dd, td { font-variant-numeric: tabular-nums; }
     .tabs { gap: 18px; }
     .docs { font-size: .8125rem; padding: 5px 8px; }
 }
-.assignment-form { display: grid; gap: 12px; max-width: 32rem; }
-.assignment-form label { display: grid; gap: 4px; }
-.assignment-form input, .assignment-form button { font: inherit; padding: 6px 10px; }
-.assignment-form button { cursor: pointer; margin-right: 8px; }
+#license-action-dialog {
+    width: min(28rem, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    padding: clamp(18px, 4vw, 28px);
+    color: inherit;
+    background: #fff;
+    border: 1px solid #dfe0e8;
+    border-radius: 8px;
+    box-shadow: 0 12px 40px rgb(30 22 62 / 20%);
+}
+#license-action-dialog::backdrop { background: rgb(24 20 44 / 42%); }
+#license-action-dialog h2 { margin-bottom: 18px; }
+.license-form { display: grid; gap: 16px; max-width: 32rem; overflow-wrap: anywhere; }
+.license-form label { display: grid; gap: 5px; font-size: .875rem; font-weight: 600; }
+.license-form small, .action-license { color: #535564; font-size: .8125rem; font-weight: 400; }
+.license-form input {
+    width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #8b8996; border-radius: 5px;
+    background: #fff; color: inherit; font: 400 1rem/1.4 "Open Sans", Arial, sans-serif;
+}
+.license-form input:focus-visible { outline: 2px solid #482bd5; outline-offset: 2px; }
+.license-form input[type="file"] { border: 0; padding: 0; }
+.license-form input::file-selector-button { margin-inline-end: 8px; text-transform: capitalize; }
+.action-feedback:not(:empty) { margin-bottom: 12px; font-weight: 600; }
+.action-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

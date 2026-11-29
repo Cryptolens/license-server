@@ -69,6 +69,7 @@ namespace LicenseServer
         public static ConcurrentDictionary<LAKey, string> keysToUpdate = new ConcurrentDictionary<LAKey, string>();
         internal static FloatingLeaseStore FloatingLeases { get; private set; }
         internal static NodeLockedAssignments NamedAssignments { get; private set; }
+        internal static LocalLicenseFiles LocalFiles { get; private set; }
         public static ConcurrentDictionary<DOKey, int> DOOperations = new ConcurrentDictionary<DOKey, int>();
         public static int cacheLength = 0;
         public static bool attemptToRefresh = true;
@@ -171,10 +172,10 @@ namespace LicenseServer
                 else
                 {
                     signedConfigurationExpiry = config.ValidUntil;
+                    signedCacheLength = config.CacheLength;
                     if (config.AllowLocalNodeLockedActivations)
                     {
                         namedPolicy = config;
-                        signedCacheLength = config.CacheLength;
                     }
                     if (config.PathToConfigFile == "USE_ENVIRONMENT_VARIABLES")
                     {
@@ -428,20 +429,25 @@ namespace LicenseServer
                 }
             }
 
-            if (localFloatingServer || namedPolicy != null)
+            var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
+                ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
+            var enableFileManagement = signedConfigurationExpiry.HasValue && cacheLength > 0
+                && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LICENSE_SERVER_ADMIN_PASSWORD"));
+            if (localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0) || enableFileManagement
+                || File.Exists(Path.Combine(dataDirectory, "license-service.sqlite")))
             {
                 try
                 {
-                    var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
-                        ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
                     var databasePath = ServerDatabase.PreparePath(dataDirectory);
-                    FloatingLeases = new FloatingLeaseStore(databasePath);
+                    if (localFloatingServer || namedPolicy != null) FloatingLeases = new FloatingLeaseStore(databasePath);
                     if (namedPolicy != null)
                     {
                         namedPolicy.CacheLength = Math.Min(signedCacheLength, cacheLength);
                         NamedAssignments = new NodeLockedAssignments(databasePath, namedPolicy, licenseCache.Values, LicenseFileErrors);
                         WriteMessage("Offline named-user and device assignments enabled.");
                     }
+                    LocalFiles = new LocalLicenseFiles(databasePath, licenseCache, NamedAssignments, RSAPublicKey,
+                        Math.Min(cacheLength, signedCacheLength), signedConfigurationExpiry);
                 }
                 catch (Exception ex)
                 {
@@ -561,6 +567,10 @@ namespace LicenseServer
                     if (context.Request.Url.AbsolutePath == ServerPages.AssignmentPath)
                     {
                         ServerPages.ManageAssignment(context, NamedAssignments);
+                    }
+                    else if (context.Request.Url.AbsolutePath == ServerPages.ImportPath || context.Request.Url.AbsolutePath == ServerPages.RemovePath)
+                    {
+                        ServerPages.ManageLicenseFile(context, LocalFiles);
                     }
                     else if (context.Request.Url.OriginalString.Contains("/api/"))
                     {
