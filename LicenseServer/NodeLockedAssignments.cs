@@ -10,13 +10,16 @@ namespace LicenseServer
     {
         private readonly string connectionString;
         private readonly LicenseServerConfiguration policy;
+        private readonly ActivityLog activity;
         private readonly Dictionary<LAKeyGeneral, LAResult> files = new Dictionary<LAKeyGeneral, LAResult>();
         internal int CooldownDays => policy.ReassignmentCooldownDays ?? 0;
 
         internal NodeLockedAssignments(string databasePath, LicenseServerConfiguration policy,
-            IEnumerable<LAResult> imported, IDictionary<string, string> errors)
+            IEnumerable<LAResult> imported, IDictionary<string, string> errors, ActivityLog activity = null)
         {
             this.policy = policy;
+            this.activity = activity ?? new ActivityLog(databasePath);
+            if (activity == null) this.activity.Initialize();
             if (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)
                 || policy.CacheLength <= 0 || policy.ReassignmentCooldownDays < 0)
                 throw new InvalidOperationException("Local assignments require a signed configuration with signing keys and a positive cache length.");
@@ -117,7 +120,9 @@ namespace LicenseServer
                         command.Parameters.AddWithValue("$name", (object)device.FriendlyName ?? DBNull.Value);
                         command.CommandText = @"INSERT OR IGNORE INTO node_assignments(product_id,license_key,machine_code,assigned_at,friendly_name)
                             VALUES($product,$key,$id,$assigned,$name)";
-                        command.ExecuteNonQuery();
+                        if (command.ExecuteNonQuery() != 0)
+                            ActivityLog.Write(transaction, new ActivityEvent("AssignSeat", key, ValidId(device.Mid) ? device.Mid : null)
+                                { Source = "signedFile", Action = "importAssignment" }, "success");
                     }
                 }
                 return null;
@@ -125,7 +130,7 @@ namespace LicenseServer
         }
 
         private const string MissingIdPrefix = "unidentified-import:";
-        private static bool IsFloating(string id) => id?.StartsWith("floating:", StringComparison.OrdinalIgnoreCase) == true
+        internal static bool IsFloating(string id) => id?.StartsWith("floating:", StringComparison.OrdinalIgnoreCase) == true
             || id?.StartsWith("floating-overdraft:", StringComparison.OrdinalIgnoreCase) == true;
         internal static bool ValidId(string id) => !string.IsNullOrWhiteSpace(id) && id.Length <= 2048
             && !id.Any(char.IsControl) && !IsFloating(id) && !id.StartsWith(MissingIdPrefix, StringComparison.OrdinalIgnoreCase);
@@ -138,25 +143,30 @@ namespace LicenseServer
             else files[key] = entry;
         }
 
-        internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating)
+        internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating,
+            ActivityEvent entry = null)
         {
+            entry = entry ?? new ActivityEvent(getKey ? "GetKey" : "Activate", key, machineCode);
+            entry.LocalNodes = true;
+            entry.LocalFloating = floating != null;
             using (var connection = Open())
-            using (var transaction = getKey ? null : connection.BeginTransaction(deferred: false))
+            using (var transaction = connection.BeginTransaction(deferred: getKey))
             {
-                var error = CheckLicense(connection, transaction, key, out var file, checkNamedCapacity: true);
-                if (error != null) return Helpers.ErrorResponse(error);
-                if (!getKey && !ValidId(machineCode)) return Helpers.ErrorResponse("A named-user or device ID is required.");
+                var error = CheckLicense(connection, transaction, key, out var file, checkNamedCapacity: true, activation: getKey ? null : entry);
+                entry.File = file;
+                if (error != null) return Reject(error);
+                if (!getKey && !ValidId(machineCode)) return Reject("A named-user or device ID is required.");
 
                 var seats = ReadAssignments(connection, transaction, key, getKey ? null : machineCode);
                 var machines = seats.Select(seat => seat.Device).Where(device => ValidId(device.Mid))
                     .Select(device => new ActivationDataPIV3 { Mid = device.Mid, FriendlyName = device.FriendlyName,
                         Time = Helpers.ToUnixTimestamp(device.Time.Value) }).ToList();
-                if (!getKey && machines.Count == 0) return Helpers.ErrorResponse("This named-user or device ID has no local assignment.");
+                if (!getKey && machines.Count == 0) return Reject("This named-user or device ID has no local assignment.");
                 if (getKey && floating != null)
                 {
-                    var leases = floating.GetActive(key.ProductId, key.Key);
-                    if (file.LicenseKey.MaxNoOfMachines > 0 && leases.Count > file.LicenseKey.MaxNoOfMachines)
-                        return Helpers.ErrorResponse("Active floating leases exceed the signed limit. Release leases or wait for them to expire.");
+                    var leases = floating.GetActive(key.ProductId, key.Key, transaction);
+                    if (file.LicenseKey.MaxNoOfMachines > 0 && leases.Count(d => !(d is FloatingDevice f && f.IsOverdraft)) > file.LicenseKey.MaxNoOfMachines)
+                        return Reject("Active regular floating leases exceed the signed limit. Release leases or wait for them to expire.");
                     machines.AddRange(leases.Select(Helpers.FloatingResponseDevice));
                 }
 
@@ -167,29 +177,43 @@ namespace LicenseServer
                     {
                         command.CommandText = @"UPDATE node_assignments SET last_active_at=$now
                             WHERE product_id=$product AND license_key=$key AND machine_code=$id AND reusable_at IS NULL";
-                        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                        entry.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        command.Parameters.AddWithValue("$now", entry.Time);
                         command.Parameters.AddWithValue("$id", machineCode);
                         command.ExecuteNonQuery();
                     }
-                    transaction.Commit();
+                    entry.SuccessState = KeyLogStates.ExistingMachine;
+                    ActivityLog.Commit(transaction, entry);
                 }
+                else { transaction.Commit(); activity.TryRecord(entry, "success"); }
                 return response;
+
+                string Reject(string message)
+                {
+                    if (getKey) { transaction.Commit(); activity.TryRecord(entry, "denied"); }
+                    else ActivityLog.Commit(transaction, entry, "denied");
+                    return Helpers.ErrorResponse(message);
+                }
             }
         }
 
-        internal string CheckLicense(LAKeyGeneral key, out LAResult entry)
+        internal string CheckLicense(LAKeyGeneral key, out LAResult entry, ActivityEvent activation = null)
         {
             using (var connection = Open())
-                return CheckLicense(connection, null, key, out entry, checkNamedCapacity: false);
+                return CheckLicense(connection, null, key, out entry, checkNamedCapacity: false, activation: activation);
         }
 
-        private string CheckLicense(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key,
-            out LAResult entry, bool checkNamedCapacity)
+        internal string CheckLicense(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key,
+            out LAResult entry, bool checkNamedCapacity, ActivityEvent activation = null)
         {
             if (!files.TryGetValue(key, out entry)) return "A verified activation file is required for this license.";
             var now = DateTime.UtcNow;
             if (policy.ValidUntil.UtcDateTime <= now) return "The signed server configuration has expired.";
-            if (entry.LicenseKey.Block) return "The license is blocked.";
+            if (entry.LicenseKey.Block)
+            {
+                if (activation != null) activation.DeniedState = KeyLogStates.BlockedKey;
+                return "The license is blocked.";
+            }
             if (entry.LicenseKey.Expires <= now) return "The license has expired.";
             if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate > now)
                 return "The license file needs a current publisher signature.";
@@ -203,7 +227,10 @@ namespace LicenseServer
                     command.CommandText = @"SELECT COUNT(*) FROM node_assignments
                         WHERE product_id=$product AND license_key=$key AND reusable_at IS NULL";
                     if ((long)command.ExecuteScalar() > entry.LicenseKey.MaxNoOfMachines)
+                    {
+                        if (activation != null) activation.DeniedState = KeyLogStates.NodeLimitReached;
                         return "Current node-locked assignments exceed the signed seat limit. Release assignments before issuing new responses.";
+                    }
                 }
             }
             return null;
@@ -289,6 +316,14 @@ namespace LicenseServer
 
         internal string Change(LAKeyGeneral key, string id, bool release, string friendlyName = null)
         {
+            var entry = new ActivityEvent(release ? "RemoveAssignment" : "AssignSeat", key, ValidId(id) ? id : null);
+            var error = Change(key, id, release, friendlyName, entry);
+            if (!entry.Recorded) activity.TryRecord(entry, error == null ? "success" : "denied");
+            return error;
+        }
+
+        private string Change(LAKeyGeneral key, string id, bool release, string friendlyName, ActivityEvent entry)
+        {
             var error = CheckLicense(key, out var file);
             if (error != null) return error;
             if (!ValidId(id) && !(release && id?.StartsWith(MissingIdPrefix, StringComparison.Ordinal) == true))
@@ -327,7 +362,7 @@ namespace LicenseServer
                         command.CommandText = @"UPDATE node_assignments SET friendly_name=$name
                             WHERE product_id=$product AND license_key=$key AND machine_code=$id";
                         command.ExecuteNonQuery();
-                        transaction.Commit();
+                        ActivityLog.Commit(transaction, entry);
                         return null;
                     }
                     if (reuse != null && (long)reuse > now) return "This assignment is in its cooldown period.";
@@ -342,7 +377,7 @@ namespace LicenseServer
                         DO UPDATE SET assigned_at=excluded.assigned_at, reusable_at=NULL, last_active_at=NULL, friendly_name=excluded.friendly_name";
                     command.ExecuteNonQuery();
                 }
-                transaction.Commit();
+                ActivityLog.Commit(transaction, entry);
                 return null;
             }
         }

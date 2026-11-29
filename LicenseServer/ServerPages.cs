@@ -77,7 +77,6 @@ namespace LicenseServer
             {
                 var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments,
                     Program.LocalFiles, Program.localFloatingServer ? Program.FloatingLeases : null);
-                var canImport = Program.LocalFiles?.CanImport == true && !string.IsNullOrWhiteSpace(AdminPassword);
                 var change = context.Request.QueryString["change"];
                 if (Program.NamedAssignments != null && (change == "assigned" || change == "released"))
                 {
@@ -89,7 +88,9 @@ namespace LicenseServer
                         change == "imported" ? "License file imported." : "Uploaded license removed."));
                 licenses.AddFirst(new XElement("div", new XAttribute("class", "license-toolbar"),
                     new XElement("p", new XAttribute("class", "license-list-description"), "Licenses currently loaded on this server."),
-                    canImport ? ImportLicenseControl() : null));
+                    string.IsNullOrWhiteSpace(AdminPassword) ? null : new XElement("div", new XAttribute("class", "license-toolbar-actions"),
+                        Program.LocalFiles?.CanImport == true ? ImportLicenseControl() : null,
+                        ExportControl())));
                 licenses.Add(new XElement("script", new XAttribute("src", "/assets/license-actions.js"), new XAttribute("defer", "defer"), string.Empty));
                 WritePage(response, "/licenses", "Licenses", licenses);
             }
@@ -133,6 +134,9 @@ namespace LicenseServer
 
             var overview = new XElement("div", new XAttribute("class", "overview"),
                 Panel("Configuration in Use", settings), Panel("Server", server));
+
+            if (Program.Activity?.Warning != null)
+                overview.AddFirst(new XElement("p", new XAttribute("class", "startup-notice"), Program.Activity.Warning));
 
             if (floating != null)
                 overview.Add(OverviewSeats(floating, floating: true));

@@ -98,10 +98,16 @@ namespace LicenseServer
             var request = context.Request;
             var response = context.Response;
             string change = null;
+            bool sentToStore = false;
             LAKeyGeneral key;
             var dialogRequest = request.Headers["Accept"] == "text/plain";
             void Reject(int status, string message)
             {
+                if (!sentToStore && request.HttpMethod == "POST")
+                {
+                    var action = change == "release" ? "RemoveAssignment" : change == "assign" ? "AssignSeat" : "ManageAssignments";
+                    Program.Activity?.TryRecord(new ActivityEvent(action, default(LAKeyGeneral)), "denied");
+                }
                 response.StatusCode = status;
                 if (dialogRequest)
                     WriteResponse(response, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(message));
@@ -124,13 +130,14 @@ namespace LicenseServer
             using (var reader = new StreamReader(request.InputStream, Encoding.UTF8))
             {
                 var form = HttpUtility.ParseQueryString(reader.ReadToEnd(), Encoding.UTF8);
-                if (!PasswordMatches(AdminPassword, form["password"])) { Reject(403, "The administrator password is incorrect."); return; }
                 change = form["action"];
+                if (!PasswordMatches(AdminPassword, form["password"])) { Reject(403, "The administrator password is incorrect."); return; }
                 if (!int.TryParse(form["productId"], out var product) || string.IsNullOrEmpty(form["key"])
                     || (change != "assign" && change != "release"))
                 { Reject(400, "Choose a license and assignment action."); return; }
 
                 key = new LAKeyGeneral { ProductId = product, Key = form["key"] };
+                sentToStore = true;
                 var error = named.Change(key, form["machineCode"], change == "release", form["friendlyName"]);
                 if (error != null) { Reject(409, error); return; }
             }

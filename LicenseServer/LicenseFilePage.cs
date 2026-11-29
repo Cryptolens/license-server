@@ -12,6 +12,69 @@ namespace LicenseServer
     {
         internal const string ImportPath = "/licenses/import";
         internal const string RemovePath = "/licenses/remove";
+        internal const string ExportPath = "/licenses/export-activity";
+
+        private static XElement ExportControl() => LicenseAction("Export Activity", new XElement("form",
+            new XAttribute("id", "activity-export"), new XAttribute("class", "license-form"),
+            new XAttribute("method", "post"), new XAttribute("action", ExportPath),
+            new XElement("p", "Download the license audit log with historical seat counts as JSON."),
+            AdminPasswordField(), ActionFooter("Download JSON")));
+
+        internal static bool BeginActivityExport(HttpListenerContext context, ActivityLog log)
+        {
+            var request = context.Request;
+            var response = context.Response;
+            response.Headers[HttpResponseHeader.CacheControl] = "no-store";
+            bool Reject(int status, string message)
+            {
+                response.StatusCode = status;
+                WritePage(response, "/licenses", "Export Activity", Panel(null, new XElement("div",
+                    new XElement("p", message), new XElement("a", new XAttribute("href", "/licenses"), "Back to Licenses"))));
+                return false;
+            }
+
+            if (request.HttpMethod != "POST")
+            {
+                response.Headers["Allow"] = "POST";
+                return Reject(405, "Submit the export form on the Licenses page.");
+            }
+            if (string.IsNullOrWhiteSpace(AdminPassword) || !IsLocalPost(request))
+                return Reject(403, "Activity export requires local administration.");
+            if (!string.Equals(request.ContentType?.Split(';')[0].Trim(), "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
+                return Reject(415, "Submit the export form on the Licenses page.");
+            if (request.ContentLength64 < 1 || request.ContentLength64 > 16384)
+                return Reject(413, "The form has an invalid size.");
+            using (var reader = new StreamReader(request.InputStream, Encoding.UTF8))
+            {
+                var form = HttpUtility.ParseQueryString(reader.ReadToEnd(), Encoding.UTF8);
+                if (!PasswordMatches(AdminPassword, form["password"]))
+                    return Reject(403, "The administrator password is incorrect.");
+            }
+
+            // The download owns this response. The license request loop can serve the next activation immediately.
+            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log));
+        }
+
+        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log)
+        {
+            try
+            {
+                response.ContentType = "application/json; charset=utf-8";
+                response.Headers["Content-Disposition"] = "attachment; filename=\"license-activity.json\"";
+                response.SendChunked = true;
+                using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(false), 8192, true))
+                    log.Export(writer);
+                response.Close();
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                log.ReportFailure();
+                response.Abort();
+            }
+            catch (IOException) { response.Abort(); }
+            catch (HttpListenerException) { response.Abort(); }
+            catch (ObjectDisposedException) { }
+        }
 
         private static XElement AdminPasswordField() => new XElement("label", "Administrator Password",
             new XElement("input", new XAttribute("type", "password"), new XAttribute("name", "password"),
@@ -64,8 +127,11 @@ namespace LicenseServer
             var request = context.Request;
             var response = context.Response;
             var importing = request.Url.AbsolutePath == ImportPath;
+            bool sentToStore = false;
             void Reject(int status, string message)
             {
+                if (!sentToStore && request.HttpMethod == "POST")
+                    Program.Activity?.TryRecord(new ActivityEvent(importing ? "ImportLicense" : "RemoveLicense", default(LAKeyGeneral)), "denied");
                 response.StatusCode = status;
                 if (importing || request.Headers["Accept"] == "text/plain")
                     WriteResponse(response, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(message));
@@ -115,6 +181,7 @@ namespace LicenseServer
                 {
                     var bytes = reader.ReadBytes((int)request.ContentLength64);
                     if (bytes.Length != request.ContentLength64) { Reject(400, "The file was incomplete."); return; }
+                    sentToStore = true;
                     error = files.Import(filename, bytes);
                 }
             }
@@ -134,6 +201,7 @@ namespace LicenseServer
                         Reject(400, "Select the uploaded license to remove.");
                         return;
                     }
+                    sentToStore = true;
                     error = files.Remove(new LAKeyGeneral { ProductId = product, Key = form["key"] });
                 }
             }

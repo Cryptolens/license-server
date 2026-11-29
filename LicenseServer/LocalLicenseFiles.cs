@@ -17,6 +17,7 @@ namespace LicenseServer
         private readonly Dictionary<LAKeyGeneral, string> stored = new Dictionary<LAKeyGeneral, string>();
         private readonly Dictionary<LAKeyGeneral, string> unavailable = new Dictionary<LAKeyGeneral, string>();
         private readonly NodeLockedAssignments named;
+        private readonly ActivityLog activity;
         private readonly string publisherKey;
         private readonly int cacheDays;
         private readonly DateTimeOffset? configurationExpiry;
@@ -30,16 +31,20 @@ namespace LicenseServer
         internal static LAKeyGeneral Identity(LAKey key) => new LAKeyGeneral { ProductId = key.ProductId, Key = key.Key };
 
         internal LocalLicenseFiles(string databasePath, Dictionary<LAKey, LAResult> cache, NodeLockedAssignments named,
-            string publisherKey, int cacheDays, DateTimeOffset? configurationExpiry)
+            string publisherKey, int cacheDays, DateTimeOffset? configurationExpiry, ActivityLog activity = null,
+            ISet<string> configuredSources = null)
         {
             this.cache = cache;
+            this.activity = activity ?? new ActivityLog(databasePath);
+            if (activity == null) this.activity.Initialize();
             this.named = named;
             this.publisherKey = publisherKey;
             this.cacheDays = cacheDays;
             this.configurationExpiry = configurationExpiry;
             connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
-            folders = cache.Where(pair => pair.Value.ActivationFileName != null).GroupBy(pair => Identity(pair.Key))
-                .ToDictionary(group => group.Key, group => group.First().Value.ActivationFileName);
+            var folderEntries = cache.Where(pair => pair.Value.ActivationFileName != null).GroupBy(pair => Identity(pair.Key))
+                .ToDictionary(group => group.Key, group => group.OrderByDescending(pair => pair.Value.SignDate).First().Value);
+            folders = folderEntries.ToDictionary(pair => pair.Key, pair => pair.Value.ActivationFileName);
 
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: false))
@@ -49,13 +54,52 @@ namespace LicenseServer
                 // A key-only row prevents an old response cache from resurrecting a removed file.
                 command.CommandText = @"CREATE TABLE IF NOT EXISTS local_license_files (
                     product_id INTEGER NOT NULL, license_key TEXT NOT NULL, filename TEXT, content BLOB, signed_at INTEGER,
+                    folder_signed_at INTEGER, folder_path TEXT,
                     PRIMARY KEY(product_id,license_key))";
                 command.ExecuteNonQuery();
-                command.CommandText = "INSERT OR IGNORE INTO local_license_files(product_id,license_key) VALUES($product,$key)";
-                foreach (var key in folders.Keys)
+                command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('local_license_files') WHERE name='folder_signed_at'";
+                if ((long)command.ExecuteScalar() == 0)
+                {
+                    command.CommandText = "ALTER TABLE local_license_files ADD COLUMN folder_signed_at INTEGER";
+                    command.ExecuteNonQuery();
+                }
+                command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('local_license_files') WHERE name='folder_path'";
+                if ((long)command.ExecuteScalar() == 0)
+                {
+                    command.CommandText = "ALTER TABLE local_license_files ADD COLUMN folder_path TEXT";
+                    command.ExecuteNonQuery();
+                }
+                var removedFolders = new List<LAKeyGeneral>();
+                command.CommandText = "SELECT product_id,license_key,folder_path FROM local_license_files WHERE folder_path IS NOT NULL";
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        var key = new LAKeyGeneral { ProductId = reader.GetInt32(0), Key = reader.GetString(1) };
+                        if (!folders.ContainsKey(key) && RemovedFromSource(reader.GetString(2), configuredSources))
+                            removedFolders.Add(key);
+                    }
+                }
+                foreach (var key in removedFolders)
                 {
                     BindKey(command, key);
+                    command.CommandText = "UPDATE local_license_files SET folder_signed_at=NULL, folder_path=NULL WHERE product_id=$product AND license_key=$key";
                     command.ExecuteNonQuery();
+                    ActivityLog.Write(transaction, new ActivityEvent("RemoveLicense", key) { Source = "folder" }, "success");
+                }
+                foreach (var pair in folderEntries)
+                {
+                    var key = pair.Key;
+                    var entry = pair.Value;
+                    BindKey(command, key);
+                    command.Parameters.AddWithValue("$date", entry.SignDate.Ticks);
+                    command.Parameters.AddWithValue("$path", (object)entry.ActivationFilePath ?? DBNull.Value);
+                    command.CommandText = @"INSERT INTO local_license_files(product_id,license_key,folder_signed_at,folder_path) VALUES($product,$key,$date,$path)
+                        ON CONFLICT(product_id,license_key) DO UPDATE SET folder_signed_at=excluded.folder_signed_at,folder_path=excluded.folder_path
+                        WHERE folder_signed_at IS NOT excluded.folder_signed_at OR folder_path IS NOT excluded.folder_path";
+                    if (command.ExecuteNonQuery() != 0)
+                        ActivityLog.Write(transaction, new ActivityEvent("ImportLicense", key) { Source = "folder" }, "success");
+                    UsageCounters.Seed(transaction, key, entry);
                 }
                 transaction.Commit();
             }
@@ -89,7 +133,11 @@ namespace LicenseServer
                             error = named.RegisterFile(connection, transaction, key, entry);
                         }
                         if (error != null) unavailable[key] = error;
-                        else SetActive(format, entry);
+                        else
+                        {
+                            UsageCounters.Seed(transaction, key, entry);
+                            SetActive(format, entry);
+                        }
                     }
                 }
                 transaction.Commit();
@@ -101,6 +149,19 @@ namespace LicenseServer
             var connection = new SqliteConnection(connectionString);
             connection.Open();
             return connection;
+        }
+
+        private static bool RemovedFromSource(string path, ISet<string> configuredSources)
+        {
+            // Another server using this database may load a different set of folders.
+            if (configuredSources == null || (!configuredSources.Contains(path) && !configuredSources.Contains(Path.GetDirectoryName(path))))
+                return false;
+            try { File.GetAttributes(path); }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return false;
         }
 
         private static void BindKey(SqliteCommand command, LAKeyGeneral key)
@@ -128,6 +189,14 @@ namespace LicenseServer
 
         internal string Import(string filename, byte[] bytes)
         {
+            var error = ImportFile(filename, bytes, out var key);
+            if (error != null) activity.TryRecord(new ActivityEvent("ImportLicense", key), "denied");
+            return error;
+        }
+
+        private string ImportFile(string filename, byte[] bytes, out LAKeyGeneral key)
+        {
+            key = default(LAKeyGeneral);
             if (string.IsNullOrWhiteSpace(filename) || filename.Length > 255 || filename.Any(char.IsControl)
                 || filename.IndexOfAny(new[] { '/', '\\' }) >= 0 || !filename.EndsWith(".skm", StringComparison.OrdinalIgnoreCase))
                 return "Choose a signed .skm license file.";
@@ -136,7 +205,7 @@ namespace LicenseServer
 
             var error = Read(bytes, filename, out var format, out var entry);
             if (error != null) return error;
-            var key = Identity(format);
+            key = Identity(format);
             if (folders.TryGetValue(key, out var folder)) return $"This license is managed by the folder file {folder}. Replace it there.";
 
             using (var connection = Open())
@@ -158,7 +227,9 @@ namespace LicenseServer
                     error = named.RegisterFile(connection, transaction, key, entry);
                     if (error != null) return error;
                 }
-                transaction.Commit();
+                try { UsageCounters.Seed(transaction, key, entry); }
+                catch (InvalidDataException conflict) { return conflict.Message; }
+                ActivityLog.Commit(transaction, new ActivityEvent("ImportLicense", key));
             }
 
             managed.Add(key);
@@ -185,12 +256,16 @@ namespace LicenseServer
         internal string Remove(LAKeyGeneral key)
         {
             using (var connection = Open())
+            using (var transaction = connection.BeginTransaction(deferred: false))
             using (var command = connection.CreateCommand())
             {
+                command.Transaction = transaction;
                 BindKey(command, key);
                 command.CommandText = @"UPDATE local_license_files SET filename=NULL,content=NULL,signed_at=NULL
                     WHERE product_id=$product AND license_key=$key AND content IS NOT NULL";
-                if (command.ExecuteNonQuery() == 0) return "Only a license imported through this page can be removed here.";
+                var removed = command.ExecuteNonQuery() != 0;
+                ActivityLog.Commit(transaction, new ActivityEvent("RemoveLicense", key), removed ? "success" : "denied");
+                if (!removed) return "Only a license imported through this page can be removed here.";
             }
 
             unavailable.Remove(key);
@@ -201,6 +276,23 @@ namespace LicenseServer
                 named?.SetFile(key, null);
             }
             return null;
+        }
+
+        internal bool IsCurrent(SqliteTransaction transaction, LAKeyGeneral key, LAResult file)
+        {
+            using (var command = transaction.Connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                BindKey(command, key);
+                command.CommandText = "SELECT folder_signed_at,signed_at FROM local_license_files WHERE product_id=$product AND license_key=$key";
+                using (var reader = command.ExecuteReader())
+                {
+                    if (!reader.Read()) return !Manages(key);
+                    if (!folders.ContainsKey(key) && !stored.ContainsKey(key)) return false;
+                    int column = folders.ContainsKey(key) ? 0 : 1;
+                    return !reader.IsDBNull(column) && reader.GetInt64(column) == file.SignDate.Ticks;
+                }
+            }
         }
     }
 }

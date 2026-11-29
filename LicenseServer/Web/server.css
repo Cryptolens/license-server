@@ -116,6 +116,7 @@ dd, td { font-variant-numeric: tabular-nums; }
 
 .license-list { display: grid; gap: 16px; }
 .license-toolbar, .seat-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.license-toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .license-list-description { margin: 0; color: #535564; }
 .seat-heading { margin-bottom: 12px; }
 .seat-heading h2 { margin: 0; }

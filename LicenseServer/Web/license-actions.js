@@ -79,7 +79,12 @@
 
     for (const action of actions) {
         const form = action.querySelector("form");
-        form.addEventListener("submit", submitAction);
+        if (form.id === "activity-export") {
+            // Let the browser stream the attachment directly to its downloads folder.
+            form.addEventListener("submit", () => setTimeout(() => dialog.open ? dialog.close() : form.reset(), 0));
+        } else {
+            form.addEventListener("submit", submitAction);
+        }
         if (typeof dialog.showModal !== "function") {
             action.hidden = false;
             continue;

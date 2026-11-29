@@ -237,6 +237,7 @@ namespace LicenseServer
         private static XElement SeatTable(List<LocalSeat> seats, bool floating, Func<LocalSeat, XElement> remove = null)
         {
             var columns = new List<string> { "User or Device ID", "Friendly Name", "Last Active (UTC)", floating ? "Expires (UTC)" : "Assigned (UTC)" };
+            if (floating) columns.Add("Seat Type");
             if (remove != null) columns.Add("Action");
             return Table(columns.ToArray(), seats.Select(seat =>
             {
@@ -245,6 +246,7 @@ namespace LicenseServer
                     new XElement("td", SeatText(device.FriendlyName)),
                     new XElement("td", seat.LastActiveUtc.HasValue ? LicenseDate(seat.LastActiveUtc, includeTime: true) : "Not recorded"),
                     new XElement("td", LicenseDate(floating ? device.FloatingExpires : device.Time, includeTime: true)),
+                    floating ? new XElement("td", device is FloatingDevice lease && lease.IsOverdraft ? "Overdraft" : "Regular") : null,
                     remove == null ? null : new XElement("td", remove(seat)));
             }));
         }

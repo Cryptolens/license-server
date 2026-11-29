@@ -203,15 +203,30 @@ With **Allow Local Node-Locked Activations** enabled, the server handles `Activa
 
 With both modes enabled, a five-seat license allows five node-locked assignments and five concurrent floating leases. Releasing a node-locked seat stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
 
+For extra floating seats, send `MaxOverdraft` with each floating `Activate`, including renewals. The default is zero. For example, `MaxOverdraft=2` on a five-seat license allows seven concurrent floating leases. The Licenses page shows the seat type. The signed machine ID starts with `floating:` for a regular seat or `floating-overdraft:` for an overdraft seat.
+
 ##### Usage-based licensing offline
-If the license server is set to work offline, it is still possible to collect information about usage (that is stored in data objects) and bill your clients for it.
-At the time of writing, only data objects associated with a license key can be used.
 
-To get started, please follow the same steps as described in the [floating license offline](#floating-licenses-offline) section. When creating the configuration file, please make sure that _offline mode_ is enabled.
+Enable offline mode, configure the publisher public key and a positive cache length, and load a current signed license. Applications can use the following Data API methods on the local server.
 
-When this is done, all usage information will be stored in the "usage" folder. The structure of the logs is described here: [https://eprint.iacr.org/2021/937](https://eprint.iacr.org/2021/937)
+| Operation | Shared license counter | Counter on an assigned machine |
+| --- | --- | --- |
+| Create | `AddDataObjectToKey` | `AddDataObjectToMachineCode` |
+| Read current values | `ListDataObjectsToKey` | `ListDataObjectsToMachineCode` |
+| Increase | `IncrementIntValueToKey` | `IncrementIntValueToMachineCode` |
+| Decrease | `DecrementIntValueToKey` | `DecrementIntValueToMachineCode` |
 
-> **Note:** The license file in the `licensefiles` folder needs to have the data objects that will be incremented or decremented. Otherwise, the license server will throw an error.
+Pass `ProductId` and `Key` for both scopes, and `MachineCode` for machine counters. Add returns the object ID. Increment and Decrement accept the ID or name and an `IntValue` amount. With `EnableBound=true`, the resulting value must be at or below `Bound` for an increment, or at or above it for a decrement. If the request is denied, the balance stays at its previous value.
+
+The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports. Installations upgrading from the encrypted `usage` folder start with these opening balances.
+
+##### Exporting activity
+
+Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password to download the JSON audit log. Version 2 lists one row per event, in recorded order, under `events`.
+
+Each row has a stable `Id`, UTC `Time`, `Event` and `Outcome`. Where recorded, `Product` is the product ID, `LicenseKey` is the license key text and `MachineCode` identifies the device. `State` uses the Devolens key-log codes. For example, `2014` is a regular floating activation, `2015` is an overdraft activation and `2024` is a floating capacity denial. A floating renewal appears as `Renew`.
+
+Seat snapshots show the signed limit (`MaxNoOfMachines`), assigned node-locked seats (`NodeMachines`) and active floating leases including overdraft (`FloatingMachines`) at the time of the request. `FloatingExpires` gives the recorded lease expiry in UTC. Missing values are omitted. A zero count means the server observed zero seats. Data-object operations can include `DOId` and `DOIntValue` for the object and integer amount involved.
 
 
 ### Loading settings from a config file

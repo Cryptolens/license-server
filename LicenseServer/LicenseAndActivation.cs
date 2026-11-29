@@ -34,7 +34,11 @@ namespace LicenseServer
     public class LAResult
     {
         internal string ActivationFileName { get; set; }
+        internal string ActivationFilePath { get; set; }
         internal bool HasSignedAssignmentFields { get; set; }
+        internal bool PublisherVerified { get; set; }
+        internal int? SignedMachineLimit { get; set; }
+        internal bool HasSignedDeviceList { get; set; }
 
         public SKM.V3.LicenseKey LicenseKey { get; set; }
 

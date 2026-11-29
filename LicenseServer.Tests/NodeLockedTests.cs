@@ -20,7 +20,7 @@ namespace LicenseServer.Tests
     public sealed class LocalServerConfigurationCollection { }
 
     [Collection("Local server configuration")]
-    public sealed class NodeLockedTests : IDisposable
+    public sealed partial class NodeLockedTests : IDisposable
     {
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("node-locked-");
         private readonly RSA publisher = RSA.Create(2048);
@@ -40,10 +40,15 @@ namespace LicenseServer.Tests
         }
 
         private LAResult FileWith(int seats, long signedAt, params string[] ids)
+            => FileWithCounter(seats, signedAt, null, ids);
+
+        private LAResult FileWithCounter(int seats, long signedAt, int? openingValue, params string[] ids)
         {
             var payload = new LicenseKeyPI { Key = key.Key, ProductId = key.ProductId, ID = 42, F3 = true,
                 MaxNoOfMachines = seats, Created = signedAt - 60, SignDate = signedAt, Expires = signedAt + 86400,
                 ActivatedMachines = ids.Select(id => new ActivationDataPIV3 { Mid = id, Time = signedAt }).ToList() };
+            if (openingValue.HasValue)
+                payload.DataObjects = new List<SKM.V3.DataObject> { new SKM.V3.DataObject { Id = 19, Name = "runs", IntValue = openingValue.Value } };
             var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
             var file = Path.Combine(directory.FullName, "license.skm");
             File.WriteAllText(file, JsonConvert.SerializeObject(new { LicenseKey = Convert.ToBase64String(bytes),
@@ -224,6 +229,11 @@ namespace LicenseServer.Tests
                     }
                     Assert.Contains("limit has been reached", await Call("Activate", "Key=sample&MachineCode=sixth&FloatingTimeInterval=300"));
                     Verified(await Call("Activate", "Key=sample&MachineCode=alice&FloatingTimeInterval=300"));
+                    var extra = Verified(await Call("Activate", "Key=sample&MachineCode=sixth&FloatingTimeInterval=300&MaxOverdraft=1"));
+                    Assert.Equal("floating-overdraft:sixth", (string)extra["ActivatedMachines"].Single()["Mid"]);
+                    var all = Verified(await Call("GetKey", "Key=sample"));
+                    Assert.Contains(all["ActivatedMachines"], m => (string)m["Mid"] == "floating-overdraft:sixth");
+                    Assert.Equal(0, (int)JObject.Parse(await Call("Deactivate", "Key=sample&MachineCode=sixth&Floating=true"))["Result"]);
                 }
 
                 Assert.Null(named.Change(key, "eli", false));

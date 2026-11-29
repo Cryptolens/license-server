@@ -3,6 +3,11 @@ using SKM.V3;
 
 namespace LicenseServer
 {
+    internal sealed class FloatingDevice : ActivationData
+    {
+        internal bool IsOverdraft { get; set; }
+    }
+
     internal sealed class LocalSeat
     {
         internal ActivationData Device { get; }
