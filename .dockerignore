@@ -11,6 +11,8 @@ LicenseServer/**
 !LicenseServer/Web/DevolensFullLogo.svg
 !LicenseServer/Web/DevolensCircleLogo.svg
 !LicenseServer/Web/favicon.ico
+!LicenseServer/Web/OpenSans.ttf
+!LicenseServer/Web/OpenSans-LICENSE.txt
 !container/
 container/**
 !container/entrypoint.sh

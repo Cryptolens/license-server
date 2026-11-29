@@ -13,6 +13,8 @@ namespace LicenseServer
     {
         private static readonly string Layout = Encoding.UTF8.GetString(ReadAsset("layout.html"));
         private static readonly byte[] Styles = ReadAsset("server.css");
+        private static readonly byte[] OpenSans = ReadAsset("OpenSans.ttf");
+        private static readonly byte[] OpenSansLicense = ReadAsset("OpenSans-LICENSE.txt");
         private static readonly byte[] FullLogo = ReadAsset("DevolensFullLogo.svg");
         private static readonly byte[] CircleLogo = ReadAsset("DevolensCircleLogo.svg");
         private static readonly byte[] Favicon = ReadAsset("favicon.ico");
@@ -24,6 +26,13 @@ namespace LicenseServer
             {
                 case "/assets/server.css":
                     WriteResponse(response, "text/css; charset=utf-8", Styles);
+                    return true;
+                case "/assets/opensans.ttf":
+                    response.Headers[HttpResponseHeader.CacheControl] = "public, max-age=86400";
+                    WriteResponse(response, "font/ttf", OpenSans);
+                    return true;
+                case "/assets/opensans-license.txt":
+                    WriteResponse(response, "text/plain; charset=utf-8", OpenSansLicense);
                     return true;
                 case "/assets/devolensfulllogo.svg":
                     WriteResponse(response, "image/svg+xml", FullLogo);
@@ -70,11 +79,11 @@ namespace LicenseServer
             }
             else
             {
-                WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry));
+                WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry, Program.LicenseFileErrors.Count));
             }
         }
 
-        private static XElement Overview(string configurationSource, DateTimeOffset? signedExpiry)
+        internal static XElement Overview(string configurationSource, DateTimeOffset? signedExpiry, int licenseFileErrorCount)
         {
             var cacheLength = "Disabled";
             if (Program.cacheLength > 0)
@@ -98,8 +107,18 @@ namespace LicenseServer
                 Field("Version", Program.versionInfo),
                 Field("Listening port", Program.port));
 
-            return new XElement("div", new XAttribute("class", "overview"),
+            var overview = new XElement("div", new XAttribute("class", "overview"),
                 Panel("Configuration in Use", settings), Panel("Server", server));
+
+            if (licenseFileErrorCount > 0)
+            {
+                var subject = licenseFileErrorCount == 1 ? "1 license file or folder" : $"{licenseFileErrorCount} license files or folders";
+                overview.AddFirst(new XElement("p", new XAttribute("class", "startup-notice"),
+                    $"{subject} could not be loaded at startup. ",
+                    new XElement("a", new XAttribute("href", "/licenses#" + LicenseFileErrorsId), "View details")));
+            }
+
+            return overview;
         }
 
         private static XElement FloatingUsage(HttpListenerContext context)

@@ -12,6 +12,8 @@ namespace LicenseServer
 {
     internal static partial class ServerPages
     {
+        private const string LicenseFileErrorsId = "license-file-errors";
+
         internal static XElement LicenseList(IEnumerable<LAResult> entries, IDictionary<string, string> fileErrors)
         {
             var content = new XElement("div", new XAttribute("class", "license-list"));
@@ -33,10 +35,12 @@ namespace LicenseServer
 
             if (fileErrors.Count > 0)
             {
-                content.Add(Panel("Files that could not be loaded", Table(new[] { "File or folder", "Reason" },
+                var errorPanel = Panel("Files that could not be loaded", Table(new[] { "File or folder", "Reason" },
                     fileErrors.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new XElement("tr",
                         new XElement("td", Path.GetFileName(pair.Key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))),
-                        new XElement("td", pair.Value))))));
+                        new XElement("td", pair.Value)))));
+                errorPanel.SetAttributeValue("id", LicenseFileErrorsId);
+                content.Add(errorPanel);
             }
             return content;
         }

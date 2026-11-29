@@ -11,6 +11,31 @@ namespace LicenseServer.Tests
 {
     public class LicensePageTests
     {
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void OverviewLinksToLicenseErrorsOnlyWhenPresent(int errorCount)
+        {
+            var errors = Enumerable.Range(1, errorCount).ToDictionary(i => $"license-{i}.skm", i => "Could not be read.");
+            var overview = ServerPages.Overview("Test configuration", null, errors.Count);
+            var details = ServerPages.LicenseList(Array.Empty<LAResult>(), errors);
+
+            if (errorCount == 0)
+            {
+                Assert.Empty(overview.Descendants("a"));
+                Assert.DoesNotContain("could not be loaded", overview.Value);
+                return;
+            }
+
+            var notice = overview.Elements().First();
+            Assert.Contains(errorCount == 1 ? "1 license file or folder" : "2 license files or folders", notice.Value);
+            var link = Assert.Single(notice.Elements("a"));
+            var errorPanel = Assert.Single(details.Elements("section"));
+            Assert.Equal("/licenses#" + errorPanel.Attribute("id").Value, (string)link.Attribute("href"));
+            Assert.Equal(errorCount, errorPanel.Descendants("tbody").Single().Elements("tr").Count());
+        }
+
         [Fact]
         public void SummaryUsesNewestCopyAndDetailsKeepNodeLockedDevicesSeparate()
         {
