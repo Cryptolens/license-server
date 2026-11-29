@@ -93,6 +93,7 @@ code { font-family: Consolas, Menlo, monospace; overflow-wrap: anywhere; }
 dd, td { font-variant-numeric: tabular-nums; }
 
 .license-list { display: grid; gap: 16px; }
+.license-list-description { margin: 0; color: #535564; }
 .license-card { min-width: 0; border: 1px solid #dfe0e8; border-radius: 6px; background: #fff; }
 .license-card > summary {
     display: grid;
@@ -151,3 +152,7 @@ dd, td { font-variant-numeric: tabular-nums; }
     .tabs { gap: 18px; }
     .docs { font-size: .8125rem; padding: 5px 8px; }
 }
+.assignment-form { display: grid; gap: 12px; max-width: 32rem; }
+.assignment-form label { display: grid; gap: 4px; }
+.assignment-form input, .assignment-form button { font: inherit; padding: 6px 10px; }
+.assignment-form button { cursor: pointer; margin-right: 8px; }

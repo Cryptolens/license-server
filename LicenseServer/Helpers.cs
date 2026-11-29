@@ -53,6 +53,36 @@ namespace LicenseServer
 
             var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = Math.Abs(signMethod-1) };
 
+            var named = Program.NamedAssignments;
+            var identity = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
+            if (named != null)
+            {
+                string error = null;
+                if (signMethod != 1) error = "SignMethod=1 is required for locally managed licenses.";
+                if (error == null && method == APIMethod.Activate && floatingTimeInterval > 0 && !localFloatingServer)
+                    error = "Local floating licensing is disabled.";
+                if (error != null)
+                {
+                    ReturnResponse(ErrorResponse(error), context);
+                    return error;
+                }
+
+                if (method == APIMethod.GetKey || floatingTimeInterval <= 0)
+                {
+                    var response = named.SignedResponse(identity, method == APIMethod.GetKey, machineCode,
+                        localFloatingServer ? floatingLeases : null);
+                    ReturnResponse(response, context);
+                    return null;
+                }
+
+                error = named.CheckLicense(identity, out result, checkCapacity: true);
+                if (error != null)
+                {
+                    ReturnResponse(ErrorResponse(error), context);
+                    return error;
+                }
+            }
+
             if ((method == APIMethod.GetKey || floatingTimeInterval > 0) && localFloatingServer)
             {
                 if (signMethod == 0)
@@ -71,7 +101,7 @@ namespace LicenseServer
 
                 //floating license
 
-                if (!licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
+                if (result == null && !licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
                 {
                     var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: could not find the license file (floating license)." });
                     ReturnResponse(error, context);
@@ -96,7 +126,7 @@ namespace LicenseServer
 
                     var response = floatingLeases.TryGrant(productId, licenseKey, machineCode, friendlyName,
                         endpoint, floatingTimeInterval, result.LicenseKey.MaxNoOfMachines,
-                        activation => SignFloatingResponse(result, activation, machineCode, null));
+                        activation => SignFloatingResponse(result, activation, machineCode, null), shareNamedSeats: named != null);
 
                     if (response == null)
                     {
@@ -264,18 +294,33 @@ namespace LicenseServer
 
         private static string SignFloatingResponse(LAResult result, ActivationData activation, string machineCode, List<ActivationData> activations)
         {
-            var licenseKeyToReturn = new LicenseKeyPI { };
+            var machines = activations ?? new List<ActivationData> { activation };
+            return SignLocalResponse(result, machines.Select(FloatingResponseDevice).ToList(), Program.RSAServerKey);
+        }
 
-            if (activations != null)
+        internal static ActivationDataPIV3 FloatingResponseDevice(ActivationData device) => new ActivationDataPIV3
+        {
+            Mid = "floating:" + device.Mid, FriendlyName = device.FriendlyName, IP = device.IP,
+            Time = ToUnixTimestamp(device.Time.Value), FloatingExpires = ToUnixTimestamp(device.FloatingExpires.Value)
+        };
+
+        internal static string ErrorResponse(string message) =>
+            JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = message });
+
+        internal static string SignLocalResponse(LAResult result, List<ActivationDataPIV3> machines, string signingKey,
+            bool preservePublisherFields = false)
+        {
+            if (preservePublisherFields && result.LicenseKey.RawResponse != null)
             {
-                licenseKeyToReturn.ActivatedMachines = activations.Select(x => new ActivationDataPIV3 {  FriendlyName = x.FriendlyName, IP = x.IP, Time = ToUnixTimestamp(x.Time.Value), Mid = $"floating:{x.Mid}", FloatingExpires = ToUnixTimestamp(x.FloatingExpires.Value)}).ToList();
-            }
-            else
-            {
-                licenseKeyToReturn.ActivatedMachines = new List<ActivationDataPIV3>() { new ActivationDataPIV3 { Mid = $"floating:{machineCode}", Time =
-                      ToUnixTimestamp(activation.Time.Value), FriendlyName = activation.FriendlyName, IP = activation.IP, FloatingExpires = ToUnixTimestamp(activation.FloatingExpires.Value)  } };
+                var payload = Newtonsoft.Json.Linq.JObject.Parse(Encoding.UTF8.GetString(
+                    Convert.FromBase64String(result.LicenseKey.RawResponse.LicenseKey)));
+                payload.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase).Replace(Newtonsoft.Json.Linq.JArray.FromObject(machines));
+                payload.GetValue("SignDate", StringComparison.OrdinalIgnoreCase).Replace(ToUnixTimestamp(DateTime.UtcNow));
+                return SignPayload(payload.ToString(Formatting.None), signingKey);
             }
 
+            var licenseKeyToReturn = new LicenseKeyPI { ActivatedMachines = machines };
+            if (preservePublisherFields) licenseKeyToReturn.AllowedMachines = result.LicenseKey.AllowedMachines;
             licenseKeyToReturn.Block = result.LicenseKey.Block;
             licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
             licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
@@ -306,13 +351,16 @@ namespace LicenseServer
             licenseKeyToReturn.ProductId = result.LicenseKey.ProductId;
             licenseKeyToReturn.SignDate = ToUnixTimestamp(DateTime.UtcNow);
 
-            var data = Newtonsoft.Json.JsonConvert.SerializeObject(licenseKeyToReturn);
+            return SignPayload(JsonConvert.SerializeObject(licenseKeyToReturn), signingKey);
+        }
 
+        private static string SignPayload(string data, string signingKey)
+        {
             byte[] dataSign = Encoding.UTF8.GetBytes(data);
             string signature;
             using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048))
             {
-                rsa.FromXmlString(Program.RSAServerKey);
+                rsa.FromXmlString(signingKey);
                 signature = Convert.ToBase64String(rsa.SignData(dataSign, "SHA256"));
             }
 
@@ -339,6 +387,13 @@ namespace LicenseServer
             bool.TryParse(nvc.Get("Floating"), out floatingOption);
 
             var machineCode = nvc.Get("MachineCode");
+
+            if (Program.NamedAssignments != null && (!floatingOption || !Program.localFloatingServer))
+            {
+                const string message = "Only the site administrator can release a named-user or device assignment.";
+                ReturnResponse(ErrorResponse(message), context);
+                return message;
+            }
 
             if (floatingOption)
             {
@@ -457,6 +512,12 @@ namespace LicenseServer
 
         public static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string pathToFile, out string errorMessage)
         {
+            return LoadLicenseFromFile(licenseCache, keysToUpdate, pathToFile, Program.RSAPublicKey, Program.cacheLength, out errorMessage);
+        }
+
+        internal static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate,
+            string pathToFile, string publisherKey, int cacheDays, out string errorMessage)
+        {
             errorMessage = null;
 
             try
@@ -467,13 +528,15 @@ namespace LicenseServer
 
                 LAKey key;
                 LAResult result;
+                string publisherPayload;
 
                 if (!string.IsNullOrEmpty(response.LicenseKey))
                 {
                     // SignMethod = 1
 
                     var licenseBytes = Convert.FromBase64String(response.LicenseKey);
-                    var licenseKey = JsonConvert.DeserializeObject<LicenseKeyPI>(System.Text.UTF8Encoding.UTF8.GetString(licenseBytes)).ToLicenseKey();
+                    publisherPayload = Encoding.UTF8.GetString(licenseBytes);
+                    var licenseKey = JsonConvert.DeserializeObject<LicenseKeyPI>(publisherPayload).ToLicenseKey();
                     licenseKey.RawResponse = response;
 
                     key = new LAKey { Key = licenseKey.Key, ProductId = licenseKey.ProductId, SignMethod = 1 };
@@ -489,7 +552,7 @@ namespace LicenseServer
                 else
                 {
                     // SignMethod = 0
-
+                    publisherPayload = file;
                     var licenseKey = Newtonsoft.Json.JsonConvert.DeserializeObject<LicenseKey>(file);
 
                     key = new LAKey { Key = licenseKey.Key, ProductId = licenseKey.ProductId, SignMethod = 0 };
@@ -509,13 +572,20 @@ namespace LicenseServer
                     return false;
                 }
 
-                if (!string.IsNullOrEmpty(Program.RSAPublicKey) && !result.LicenseKey.HasValidSignature(Program.RSAPublicKey, Program.cacheLength).IsValid())
+                if (!string.IsNullOrEmpty(publisherKey) && !result.LicenseKey.HasValidSignature(publisherKey, cacheDays).IsValid())
                 {
                     errorMessage = "The signature check failed or the signed file is too old.";
                     return false; 
                 }
 
                 result.ActivationFileName = Path.GetFileName(pathToFile);
+                var fields = Newtonsoft.Json.Linq.JObject.Parse(publisherPayload);
+                var machineLimit = fields.GetValue("MaxNoOfMachines", StringComparison.OrdinalIgnoreCase);
+                var devices = fields.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase);
+                result.HasSignedAssignmentFields = !string.IsNullOrEmpty(publisherKey)
+                    && (key.SignMethod == 1 || result.LicenseKey.RawResponse == null)
+                    && machineLimit?.Type == Newtonsoft.Json.Linq.JTokenType.Integer
+                    && (devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array || devices?.Type == Newtonsoft.Json.Linq.JTokenType.Null);
                 if (licenseCache.ContainsKey(key))
                 {
                     if(licenseCache[key].SignDate < result.SignDate)

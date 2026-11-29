@@ -68,6 +68,7 @@ namespace LicenseServer
         internal static readonly Dictionary<string, string> LicenseFileErrors = new Dictionary<string, string>();
         public static ConcurrentDictionary<LAKey, string> keysToUpdate = new ConcurrentDictionary<LAKey, string>();
         internal static FloatingLeaseStore FloatingLeases { get; private set; }
+        internal static NodeLockedAssignments NamedAssignments { get; private set; }
         public static ConcurrentDictionary<DOKey, int> DOOperations = new ConcurrentDictionary<DOKey, int>();
         public static int cacheLength = 0;
         public static bool attemptToRefresh = true;
@@ -107,6 +108,8 @@ namespace LicenseServer
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
             var configurationSource = "Server defaults";
             DateTimeOffset? signedConfigurationExpiry = null;
+            LicenseServerConfiguration namedPolicy = null;
+            int signedCacheLength = 0;
 
             if (args.LastOrDefault() == "-config-file")
             {
@@ -168,6 +171,11 @@ namespace LicenseServer
                 else
                 {
                     signedConfigurationExpiry = config.ValidUntil;
+                    if (config.AllowLocalNodeLockedActivations)
+                    {
+                        namedPolicy = config;
+                        signedCacheLength = config.CacheLength;
+                    }
                     if (config.PathToConfigFile == "USE_ENVIRONMENT_VARIABLES")
                     {
                         WriteMessage("Attempting to read environment variables.");
@@ -266,7 +274,7 @@ namespace LicenseServer
 
                         if(configData.ActivationFiles != null)
                         {
-                            foreach (var file in config.ActivationFiles)
+                            foreach (var file in configData.ActivationFiles)
                             {
                                 string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                                 WriteMessage($"Path '{file}' {result}");
@@ -420,13 +428,20 @@ namespace LicenseServer
                 }
             }
 
-            if (localFloatingServer)
+            if (localFloatingServer || namedPolicy != null)
             {
                 try
                 {
                     var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
                         ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
-                    FloatingLeases = new FloatingLeaseStore(ServerDatabase.PreparePath(dataDirectory));
+                    var databasePath = ServerDatabase.PreparePath(dataDirectory);
+                    FloatingLeases = new FloatingLeaseStore(databasePath);
+                    if (namedPolicy != null)
+                    {
+                        namedPolicy.CacheLength = Math.Min(signedCacheLength, cacheLength);
+                        NamedAssignments = new NodeLockedAssignments(databasePath, namedPolicy, licenseCache.Values, LicenseFileErrors);
+                        WriteMessage("Offline named-user and device assignments enabled.");
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -543,7 +558,11 @@ namespace LicenseServer
                 HttpListenerContext context = httpListener.GetContext(); // get a context
                 try
                 {
-                    if (context.Request.Url.OriginalString.Contains("/api/"))
+                    if (context.Request.Url.AbsolutePath == ServerPages.AssignmentPath)
+                    {
+                        ServerPages.ManageAssignment(context, NamedAssignments);
+                    }
+                    else if (context.Request.Url.OriginalString.Contains("/api/"))
                     {
                         WriteMessage(context.Request.Url.ToString());
 
@@ -579,7 +598,7 @@ namespace LicenseServer
                                     WriteMessage(activateResponse);
                                 }
                             }
-                            else if(method == APIMethod.Deactivate && localFloatingServer)
+                            else if(method == APIMethod.Deactivate && (localFloatingServer || NamedAssignments != null))
                             {
                                 WriteMessage(Helpers.ProcessDeactivateRequest(originalStream, newRequest, context, method, FloatingLeases));
                             }
@@ -617,8 +636,8 @@ namespace LicenseServer
                 }
                 catch (SqliteException ex)
                 {
-                    WriteMessage($"Floating lease database error: {ex.Message}");
-                    const string message = "The floating lease database is unavailable. Retry the request.";
+                    WriteMessage($"License database error: {ex.Message}");
+                    const string message = "The license database is unavailable. Retry the request.";
                     context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
                     if (context.Request.Url.OriginalString.Contains("/api/"))
                     {

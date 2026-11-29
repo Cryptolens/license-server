@@ -71,7 +71,16 @@ namespace LicenseServer
             }
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
-                WritePage(response, "/licenses", "Licenses", LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors));
+                var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments);
+                var change = context.Request.QueryString["change"];
+                if (Program.NamedAssignments != null && (change == "assigned" || change == "released"))
+                {
+                    licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
+                        change == "assigned" ? "Seat assigned." : "Seat released."));
+                }
+                licenses.AddFirst(new XElement("p", new XAttribute("class", "license-list-description"),
+                    "This list shows the licenses currently loaded on this server."));
+                WritePage(response, "/licenses", "Licenses", licenses);
             }
             else if (path.StartsWith("/report/floatingusage", StringComparison.OrdinalIgnoreCase))
             {
@@ -95,6 +104,7 @@ namespace LicenseServer
                 Field("Configuration source", configurationSource),
                 Field("Offline mode", Program.attemptToRefresh ? "Disabled" : "Enabled"),
                 Field("Local floating licensing", Program.localFloatingServer ? "Enabled" : "Disabled"),
+                Field("Local node-locked assignments", Program.NamedAssignments == null ? "Disabled" : "Enabled"),
                 Field("Cache length", cacheLength));
 
             if (signedExpiry.HasValue)
@@ -215,6 +225,7 @@ namespace LicenseServer
                 string.Concat(navigation.Select(link => link.ToString(SaveOptions.DisableFormatting))), bodyHtml);
 
             response.Headers[HttpResponseHeader.CacheControl] = "no-store";
+            response.Headers["X-Frame-Options"] = "DENY";
             WriteResponse(response, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html));
         }
 

@@ -11,6 +11,7 @@ services:
     tmpfs:
       - /tmp
     environment:
+      LICENSE_SERVER_ADMIN_PASSWORD: "${LICENSE_SERVER_ADMIN_PASSWORD:-}"
       cryptolens_configurationstring: "${cryptolens_configurationstring:-}"
       LICENSE_SERVER_CONFIG_FILE: /run/license-server-site/license-server-config.txt
     volumes:

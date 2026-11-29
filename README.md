@@ -176,6 +176,16 @@ var result = Key.GetKey(token: "", productId: 3349, key: "", LicenseServerUrl: "
 var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
 
+##### Named Users and Node-Locked Devices Offline
+
+Enable **Allow Local Node-Locked Activations** when generating the signed server configuration. Set a positive cache length. Leave the reassignment cooldown blank to make assignments permanent, enter `0` for immediate seat reuse, or enter the number of days a released seat must be held.
+
+1. Put the publisher-signed license file in the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
+2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
+3. Point the application at the local server, use `SignMethod=1`, and verify the response with the local server public key shown on the configuration page. A regular activation checks an existing assignment. The administrator assigns or releases seats.
+
+For example, a five-seat license with three assigned users starts with two available seats. Active floating leases also consume seats when both modes are enabled. A release stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
+
 ##### Usage-based licensing offline
 If the license server is set to work offline, it is still possible to collect information about usage (that is stored in data objects) and bill your clients for it.
 At the time of writing, only data objects associated with a license key can be used.

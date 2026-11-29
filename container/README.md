@@ -25,6 +25,8 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 Select **Generate Configuration** on the License Server page and copy **Configuration Data**. Set the deployment secret `cryptolens_configurationstring` to that value. The default port and activation folder work as generated. If the site uses offline licenses, put the vendor-supplied `.skm` files in `site/licenses/` beside `compose.yaml` before starting. [License Server page](https://app.cryptolens.io/extensions/LicenseServer)
 
+If the publisher enabled local node-locked assignments, set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to apply it. Administrators can then manage seats from **Licenses**. The existing data volume stores the assignments.
+
 <details>
 <summary>Paste the configuration in a terminal</summary>
 

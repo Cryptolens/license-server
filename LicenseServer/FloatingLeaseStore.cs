@@ -42,7 +42,7 @@ namespace LicenseServer
         // Sign inside the transaction so a signing failure cannot reserve a seat.
         // The caller receives the response only after the grant is durable.
         internal string TryGrant(int productId, string licenseKey, string machineCode, string friendlyName,
-            string remoteEndpoint, int durationSeconds, int seatLimit, Func<ActivationData, string> sign)
+            string remoteEndpoint, int durationSeconds, int seatLimit, Func<ActivationData, string> sign, bool shareNamedSeats = false)
         {
             using (var connection = new SqliteConnection(connectionString))
             {
@@ -81,7 +81,7 @@ namespace LicenseServer
                             DELETE FROM floating_leases
                             WHERE product_id = $product AND license_key = $key AND expires_at <= $now;";
                         command.ExecuteNonQuery();
-                        command.CommandText = @"
+                        command.CommandText = shareNamedSeats ? NodeLockedAssignments.OccupiedSeats : @"
                             SELECT COUNT(*) FROM floating_leases WHERE product_id = $product AND license_key = $key;";
                         if ((long)command.ExecuteScalar() >= seatLimit)
                         {

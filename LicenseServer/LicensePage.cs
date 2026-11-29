@@ -14,7 +14,8 @@ namespace LicenseServer
     {
         private const string LicenseFileErrorsId = "license-file-errors";
 
-        internal static XElement LicenseList(IEnumerable<LAResult> entries, IDictionary<string, string> fileErrors)
+        internal static XElement LicenseList(IEnumerable<LAResult> entries, IDictionary<string, string> fileErrors,
+            NodeLockedAssignments named = null)
         {
             var content = new XElement("div", new XAttribute("class", "license-list"));
             // A license can be cached in both signing formats. Display its newest copy.
@@ -23,9 +24,12 @@ namespace LicenseServer
 
             foreach (var group in licenses)
             {
-                var entry = group.OrderByDescending(item => item.SignDate)
-                    .ThenByDescending(item => item.ActivationFileName != null).First();
-                content.Add(LicenseCard(entry));
+                var key = new LAKeyGeneral { ProductId = group.Key.ProductId, Key = group.Key.Key };
+                if (named != null && named.TryGetFile(key, out var managed))
+                    content.Add(LicenseCard(managed, named));
+                else
+                    content.Add(LicenseCard(group.OrderByDescending(item => item.SignDate)
+                        .ThenByDescending(item => item.ActivationFileName != null).First(), null));
             }
 
             if (!content.HasElements)
@@ -45,9 +49,10 @@ namespace LicenseServer
             return content;
         }
 
-        private static XElement LicenseCard(LAResult entry)
+        private static XElement LicenseCard(LAResult entry, NodeLockedAssignments named)
         {
             var license = entry.LicenseKey;
+            var key = new LAKeyGeneral { ProductId = license.ProductId, Key = license.Key };
             XElement SummaryField(string label, object value) => new XElement("span",
                 new XElement("span", new XAttribute("class", "summary-label"), label), value);
 
@@ -72,7 +77,8 @@ namespace LicenseServer
             return new XElement("details", new XAttribute("class", "license-card"), summary,
                 new XElement("div", new XAttribute("class", "license-body"),
                     new XElement("section", new XElement("h2", "License details"), properties),
-                    LicenseFeatures(license), DeviceActivations(license)));
+                    LicenseFeatures(license), DeviceActivations(named == null ? license.ActivatedMachines : named.Active(key), named != null),
+                    named == null ? null : AssignmentControls(named, key)));
         }
 
         private static XElement LicenseFeatures(LicenseKey license)
@@ -123,25 +129,29 @@ namespace LicenseServer
             return list;
         }
 
-        private static XElement DeviceActivations(LicenseKey license)
+        private static XElement DeviceActivations(IEnumerable<ActivationData> devices, bool managed)
         {
-            var activations = (license.ActivatedMachines ?? new List<ActivationData>())
+            var activations = (devices ?? Enumerable.Empty<ActivationData>())
                 .Where(device => device != null
                     && device.Mid?.StartsWith("floating:", StringComparison.Ordinal) != true
                     && device.Mid?.StartsWith("floating-overdraft:", StringComparison.Ordinal) != true)
                 .OrderBy(device => string.IsNullOrWhiteSpace(device.Mid))
                 .ThenBy(device => device.Mid, StringComparer.Ordinal).ToList();
 
-            var section = new XElement("section", new XElement("h2", "Device activations (" + activations.Count + ")"));
+            var section = new XElement("section", new XElement("h2", (managed ? "Local assignments (" : "Device activations (") + activations.Count + ")"));
             if (activations.Count == 0)
             {
-                section.Add(new XElement("p", "No device activations listed in this license."));
+                section.Add(new XElement("p", managed ? "No users or devices are assigned." : "No device activations listed in this license."));
                 return section;
             }
 
             section.Add(Table(new[] { "Device ID", "Device name", "Activated (UTC)" }, activations.Select(device =>
             {
                 object deviceId = string.IsNullOrWhiteSpace(device.Mid) ? (object)"Not provided" : new XElement("code", device.Mid);
+                if (managed && !NodeLockedAssignments.ValidId(device.Mid))
+                {
+                    deviceId = new XElement("span", "ID not provided. Seat reference ", new XElement("code", device.Mid));
+                }
                 return new XElement("tr", new XElement("td", deviceId),
                     new XElement("td", string.IsNullOrWhiteSpace(device.FriendlyName) ? "Not provided" : device.FriendlyName),
                     new XElement("td", LicenseDate(device.Time, includeTime: true)));
