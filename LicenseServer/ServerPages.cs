@@ -9,7 +9,7 @@ using System.Xml.Linq;
 
 namespace LicenseServer
 {
-    internal static class ServerPages
+    internal static partial class ServerPages
     {
         private static readonly string Layout = Encoding.UTF8.GetString(ReadAsset("layout.html"));
         private static readonly byte[] Styles = ReadAsset("server.css");
@@ -62,13 +62,7 @@ namespace LicenseServer
             }
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
-                var keys = Program.licenseCache.Keys;
-                var content = keys.Count == 0
-                    ? new XElement("p", "No licenses are cached on this server.")
-                    : Table(new[] { "License key" }, keys.Select(license =>
-                        new XElement("tr", new XElement("td", new XElement("code", license.Key)))));
-
-                WritePage(response, "/licenses", "Cached Licenses", Panel(null, content));
+                WritePage(response, "/licenses", "Licenses", LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors));
             }
             else if (path.StartsWith("/report/floatingusage", StringComparison.OrdinalIgnoreCase))
             {
@@ -197,7 +191,7 @@ namespace LicenseServer
                     activePath == path ? new XAttribute("aria-current", "page") : null, label);
             }
 
-            var navigation = new[] { Link("/", "Overview"), Link("/stats", "Statistics"), Link("/licenses", "Cached Licenses") };
+            var navigation = new[] { Link("/", "Overview"), Link("/stats", "Statistics"), Link("/licenses", "Licenses") };
             var html = string.Format(CultureInfo.InvariantCulture, Layout, WebUtility.HtmlEncode(title),
                 string.Concat(navigation.Select(link => link.ToString(SaveOptions.DisableFormatting))), bodyHtml);
 

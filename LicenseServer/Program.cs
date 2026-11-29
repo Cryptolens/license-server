@@ -65,6 +65,7 @@ namespace LicenseServer
         static HttpListener httpListener = new HttpListener();
         public static int port = 8080;
         public static Dictionary<LAKey, LAResult> licenseCache = new Dictionary<LAKey, LAResult>();
+        internal static readonly Dictionary<string, string> LicenseFileErrors = new Dictionary<string, string>();
         public static ConcurrentDictionary<LAKey, string> keysToUpdate = new ConcurrentDictionary<LAKey, string>();
         internal static FloatingLeaseStore FloatingLeases { get; private set; }
         public static ConcurrentDictionary<DOKey, int> DOOperations = new ConcurrentDictionary<DOKey, int>();
@@ -98,6 +99,7 @@ namespace LicenseServer
 
         public static void Initialization(string[] args, bool runAsService = false, Action<string> writeMessage = null, Action<string> writeError = null)
         {
+            LicenseFileErrors.Clear();
             Console.WriteLine($"Cryptolens License Server {versionInfo}\n");
 
             var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
@@ -234,7 +236,7 @@ namespace LicenseServer
                 {
                     foreach (var file in config.ActivationFiles)
                     {
-                        string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                        string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                         WriteMessage($"Path '{file}' {result}");
                         if (runAsService)
                         {
@@ -266,7 +268,7 @@ namespace LicenseServer
                         {
                             foreach (var file in config.ActivationFiles)
                             {
-                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                                 WriteMessage($"Path '{file}' {result}");
                                 if (runAsService)
                                 {
@@ -308,7 +310,7 @@ namespace LicenseServer
 
                         foreach (var file in config.ActivationFiles)
                         {
-                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                             WriteMessage($"Path '{file}' {result}");
                         }
                     }
@@ -326,7 +328,7 @@ namespace LicenseServer
 
                         foreach (var path in paths)
                         {
-                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage) ? "Processed" : "Error";
+                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                             WriteMessage($"Path '{path}' {result}");
                         }
                     }
@@ -409,7 +411,7 @@ namespace LicenseServer
 
                             foreach (var path in paths)
                             {
-                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage) ? "Processed" : "Error";
+                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage, LicenseFileErrors) ? "Processed" : "Error";
                                 WriteMessage($"Path '{path}' {result}");
                             }
                         }

@@ -59,6 +59,7 @@
     <Compile Include="LicenseKeyPI.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="ServerPages.cs" />
+    <Compile Include="LicensePage.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>

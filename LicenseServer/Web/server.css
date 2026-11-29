@@ -74,7 +74,51 @@ tbody tr:last-child td { border: 0; }
 code { font-family: Consolas, Menlo, monospace; overflow-wrap: anywhere; }
 dd, td { font-variant-numeric: tabular-nums; }
 
+.license-list { display: grid; gap: 16px; }
+.license-card { min-width: 0; border: 1px solid #dfe0e8; border-radius: 8px; background: #fff; }
+.license-card > summary {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, .8fr) minmax(0, 1fr) minmax(0, 1.6fr) auto;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 24px;
+    border-radius: 8px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+.license-card summary::-webkit-details-marker { display: none; }
+.license-card > summary:hover { background: #f8f7fc; }
+.license-card > summary:focus-visible { outline: 3px solid #482bd5; outline-offset: 2px; }
+.summary-label { display: block; margin-bottom: 3px; color: #535564; font-size: .8125rem; }
+.license-toggle { color: #220999; font-size: .875rem; font-weight: 600; }
+.license-toggle::after {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin: 0 2px 3px 8px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    content: "";
+}
+.license-card[open] .license-toggle::after { transform: rotate(225deg); margin-bottom: -1px; }
+.license-body { padding: 0 24px 20px; }
+.license-body section { border-top: 1px solid #ebe9f2; padding-top: 18px; }
+.license-body section + section { margin-top: 20px; }
+.license-body h3 { margin: 14px 0 4px; font-size: .9375rem; }
+.license-properties { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 20px; }
+.license-properties dt { font-size: .875rem; }
+.feature-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.feature-flags li { padding: 3px 9px; border-radius: 4px; font-size: .8125rem; }
+.feature-flags .enabled { color: #301890; background: #ede8ff; }
+.feature-flags .disabled { color: #535564; background: #f0f0f2; }
+.named-features { padding-left: 22px; margin: 0; overflow-wrap: anywhere; }
+
 @media (max-width: 680px) {
+    .license-card > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 16px 18px; }
+    .license-card > summary > span:first-child { grid-column: 1 / -1; }
+    .license-toggle { justify-self: end; }
+    .license-body { padding: 0 18px 18px; }
     .overview { grid-template-columns: 1fr; }
     .metrics { grid-auto-flow: row; gap: 16px; }
     .panel { padding: 18px; }

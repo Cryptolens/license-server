@@ -164,6 +164,7 @@ namespace LicenseServer
                         result.LicenseKey = resultObject.LicenseKey;
                     }
 
+                    result.ActivationFileName = null;
                     keysToUpdate.AddOrUpdate(key, x => result.Response, (x, y) => result.Response);
 
                     if (method == APIMethod.GetKey)
@@ -424,40 +425,34 @@ namespace LicenseServer
             return null;
         }
 
-        public static bool LoadLicenseFromPath(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string path, Action<string> updates)
+        public static bool LoadLicenseFromPath(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string path, Action<string> updates, IDictionary<string, string> fileErrors = null)
         {
             try
             {
-                if(System.IO.File.GetAttributes(path).HasFlag(FileAttributes.Directory))
+                var files = File.GetAttributes(path).HasFlag(FileAttributes.Directory)
+                    ? Directory.GetFiles(path, "*.skm") : new[] { path };
+                bool allLoaded = true;
+                foreach (var file in files)
                 {
-                    var files = Directory.GetFiles(path, "*.skm");
-
-                    foreach (var file in files)
+                    if (LoadLicenseFromFile(licenseCache, keysToUpdate, file, out var error))
                     {
-                        string errorMessage;
-                        string result = LoadLicenseFromFile(licenseCache, keysToUpdate, file, out errorMessage) ? "OK" : "Error";
-                        updates($"File '{path}' {result}.");
-                        if(errorMessage != null)
-                        {
-                            updates(errorMessage);
-                        }
+                        fileErrors?.Remove(file);
+                        updates($"File '{file}' OK.");
+                    }
+                    else
+                    {
+                        allLoaded = false;
+                        if (fileErrors != null) fileErrors[file] = error;
+                        updates($"File '{file}' was not loaded. {error}");
                     }
                 }
-                else
-                {
-                    string errorMessage;
-                    string result = LoadLicenseFromFile(licenseCache, keysToUpdate, path, out errorMessage) ? "OK" : "Error";
-                    updates($"File '{path}' {result}.");
-
-                    if (errorMessage != null)
-                    {
-                        updates(errorMessage);
-                    }
-                }
+                return allLoaded;
             }
-            catch(Exception ex) { return false; }
-
-            return true;
+            catch (Exception)
+            {
+                if (fileErrors != null) fileErrors[path] = "The configured path could not be read.";
+                return false;
+            }
         }
 
         public static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string pathToFile, out string errorMessage)
@@ -508,12 +503,19 @@ namespace LicenseServer
 
                 }
 
+                if (string.IsNullOrWhiteSpace(key.Key))
+                {
+                    errorMessage = "The file does not contain a license key.";
+                    return false;
+                }
+
                 if (!string.IsNullOrEmpty(Program.RSAPublicKey) && !result.LicenseKey.HasValidSignature(Program.RSAPublicKey, Program.cacheLength).IsValid())
                 {
-                    errorMessage = $"The file '{pathToFile}' was not loaded from the cache. The signature check failed.";
+                    errorMessage = "The signature check failed or the signed file is too old.";
                     return false; 
                 }
 
+                result.ActivationFileName = Path.GetFileName(pathToFile);
                 if (licenseCache.ContainsKey(key))
                 {
                     if(licenseCache[key].SignDate < result.SignDate)
@@ -529,8 +531,9 @@ namespace LicenseServer
                 }
 
             }
-            catch (Exception ex)
+            catch (Exception)
             {
+                errorMessage = "The file could not be read as an activation file.";
                 return false;
             }
 
