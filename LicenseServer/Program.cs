@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 
 using System.Net;
@@ -89,6 +90,7 @@ namespace LicenseServer
         public static string pathToCacheFolder = "";
 
         public static DateTimeOffset? ConfigurationExpires = null;
+        internal static DateTimeOffset? OfflineFeatureEventsUntil { get; private set; }
 
         // A configuration can be generated on https://app.cryptolens.io/extensions/licenseserver
         // More instructions can be found here: https://github.com/Cryptolens/license-server/#floating-licenses-offline
@@ -120,6 +122,7 @@ namespace LicenseServer
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
             var configurationSource = "Server defaults";
             DateTimeOffset? signedConfigurationExpiry = null;
+            OfflineFeatureEventsUntil = null;
             LicenseServerConfiguration namedPolicy = null;
             int signedCacheLength = 0;
 
@@ -183,6 +186,7 @@ namespace LicenseServer
                 else
                 {
                     signedConfigurationExpiry = config.ValidUntil;
+                    if (config.AllowOfflineFeatureEvents) OfflineFeatureEventsUntil = config.ValidUntil;
                     signedCacheLength = config.CacheLength;
                     if (config.AllowLocalNodeLockedActivations)
                     {
@@ -590,9 +594,18 @@ namespace LicenseServer
             WriteMessage(request.Url.AbsolutePath);
             var method = Helpers.GetAPIMethod(request.Url.AbsolutePath);
             var body = Helpers.ReadToByteArray(request.InputStream);
-            var form = method == APIMethod.Unknown ? null :
-                System.Web.HttpUtility.ParseQueryString(System.Text.Encoding.UTF8.GetString(body));
-            if (method != APIMethod.Unknown) activity = ActivityEvent.Request(method, form);
+            var featureRequest = method == APIMethod.RegisterEvent || method == APIMethod.RegisterEvents;
+            NameValueCollection form = null;
+            if (featureRequest)
+            {
+                form = FeatureEvents.ReadFields(body, request.ContentType);
+                activity = ActivityEvent.Request(method, form ?? new NameValueCollection());
+            }
+            else if (method != APIMethod.Unknown)
+            {
+                form = HttpUtility.ParseQueryString(System.Text.Encoding.UTF8.GetString(body));
+                activity = ActivityEvent.Request(method, form);
+            }
 
             if (request.HttpMethod == "GET")
             {
@@ -600,7 +613,18 @@ namespace LicenseServer
                 return;
             }
 
-            var destination = (HttpWebRequest)WebRequest.Create(upstream.GetLeftPart(UriPartial.Authority) + request.Url.PathAndQuery);
+            if (featureRequest && !attemptToRefresh)
+            {
+                var response = request.HttpMethod == "POST"
+                    ? FeatureEvents.Register(Activity, activity, form, method == APIMethod.RegisterEvents, OfflineFeatureEventsUntil)
+                    : Helpers.ErrorResponse("Submit feature events using POST.");
+                Helpers.ReturnResponse(response, context, activity);
+                return;
+            }
+
+            var target = new UriBuilder(upstream) { Path = request.Url.AbsolutePath,
+                Query = request.Url.GetComponents(UriComponents.Query, UriFormat.UriEscaped) };
+            var destination = Helpers.CreateUpstreamRequest(upstream, target.Uri);
             destination.ContentType = request.ContentType;
             destination.Method = request.HttpMethod;
             destination.UserAgent = request.UserAgent;
@@ -637,7 +661,7 @@ namespace LicenseServer
                 bool exporting = false;
                 try
                 {
-                    if (context.Request.Url.AbsolutePath == ServerPages.ExportPath)
+                    if (context.Request.Url.AbsolutePath == ServerPages.ExportPath || context.Request.Url.AbsolutePath == ServerPages.FeatureExportPath)
                     {
                         exporting = ServerPages.BeginActivityExport(context, Activity);
                     }

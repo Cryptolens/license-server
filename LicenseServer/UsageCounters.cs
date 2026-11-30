@@ -70,8 +70,6 @@ namespace LicenseServer
             return command;
         }
 
-        private const string ScopeFilter = "product_id=$product AND license_key=$key AND machine_code=$machine";
-
         internal static string Execute(ActivityLog log, ActivityEvent entry, NameValueCollection form, LAResult file,
             NodeLockedAssignments named, LocalLicenseFiles files, int cacheDays, DateTimeOffset? configurationExpiry)
         {
@@ -153,8 +151,9 @@ namespace LicenseServer
 
         private static string List(SqliteCommand command, string filter)
         {
-            command.CommandText = "SELECT object_id,name,string_value,int_value FROM usage_counters WHERE " + ScopeFilter +
-                " AND name IS NOT $policy AND ($filter='' OR instr(name,$filter)>0) ORDER BY object_id";
+            command.CommandText = @"SELECT object_id,name,string_value,int_value FROM usage_counters
+                WHERE product_id=$product AND license_key=$key AND machine_code=$machine
+                AND name IS NOT $policy AND ($filter='' OR instr(name,$filter)>0) ORDER BY object_id";
             command.Parameters.AddWithValue("$policy", CounterResets.PolicyName);
             command.Parameters.AddWithValue("$filter", filter ?? "");
             var objects = new List<object>();
@@ -191,7 +190,8 @@ namespace LicenseServer
             command.Parameters.AddWithValue("$name", (object)name ?? DBNull.Value);
             if (checkDuplicates)
             {
-                command.CommandText = "SELECT COUNT(*) FROM usage_counters WHERE " + ScopeFilter + " AND name IS $name";
+                command.CommandText = @"SELECT COUNT(*) FROM usage_counters
+                    WHERE product_id=$product AND license_key=$key AND machine_code=$machine AND name IS $name";
                 if ((long)command.ExecuteScalar() != 0)
                 {
                     entry.DeniedState = KeyLogStates.CounterAddDenied;
@@ -236,8 +236,11 @@ namespace LicenseServer
             command.Parameters.AddWithValue("$id", objectId);
             command.Parameters.AddWithValue("$name", (object)name ?? DBNull.Value);
             command.Parameters.AddWithValue("$policy", CounterResets.PolicyName);
-            command.CommandText = "SELECT object_id,int_value FROM usage_counters WHERE " + ScopeFilter + " AND name IS NOT $policy" +
-                (byName ? " AND name=$name ORDER BY object_id LIMIT 1" : " AND object_id=$id");
+            command.CommandText = byName
+                ? @"SELECT object_id,int_value FROM usage_counters WHERE product_id=$product AND license_key=$key
+                    AND machine_code=$machine AND name IS NOT $policy AND name=$name ORDER BY object_id LIMIT 1"
+                : @"SELECT object_id,int_value FROM usage_counters WHERE product_id=$product AND license_key=$key
+                    AND machine_code=$machine AND name IS NOT $policy AND object_id=$id";
             using (var reader = command.ExecuteReader())
             {
                 if (!reader.Read()) return "The data object was not found.";
@@ -255,7 +258,8 @@ namespace LicenseServer
 
             command.Parameters["$id"].Value = entry.CounterId.Value;
             command.Parameters.AddWithValue("$value", next);
-            command.CommandText = "UPDATE usage_counters SET int_value=$value WHERE " + ScopeFilter + " AND object_id=$id";
+            command.CommandText = @"UPDATE usage_counters SET int_value=$value
+                WHERE product_id=$product AND license_key=$key AND machine_code=$machine AND object_id=$id";
             command.ExecuteNonQuery();
             entry.After = (int)next;
             return null;

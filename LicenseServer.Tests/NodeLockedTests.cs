@@ -477,8 +477,10 @@ namespace LicenseServer.Tests
         }
 
         [Fact]
-        public void OlderSignedConfigurationsLeaveNamedManagementOff()
+        public void SignedConfigurationPreservesNewSettingsAndDefaultsMissingFieldsToOff()
         {
+            Assert.False(policy.AllowOfflineFeatureEvents);
+            policy.AllowOfflineFeatureEvents = true;
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             LicenseServerConfiguration Read(byte[] data)
             {
@@ -486,10 +488,17 @@ namespace LicenseServer.Tests
                 return Helpers.ReadConfiguration(Convert.ToBase64String(MessagePack.MessagePackSerializer.Serialize(envelope)), policy.RSAPublicKey);
             }
             Assert.True(Read(current).AllowLocalNodeLockedActivations);
-            // The original contract was an eleven-element array. Our sample adds two single-byte fields.
-            Assert.Equal(0x9d, current[0]);
-            var old = current.Take(current.Length - 2).ToArray();
+            Assert.True(Read(current).AllowOfflineFeatureEvents);
+            Assert.Equal(0x9e, current[0]);
+            // Previous configurations ended at index 12. All three trailing fields in this fixture use one byte.
+            var previous = current.Take(current.Length - 1).ToArray();
+            previous[0] = 0x9d;
+            Assert.False(Read(previous).AllowOfflineFeatureEvents);
+            Assert.True(Read(previous).AllowLocalNodeLockedActivations);
+
+            var old = current.Take(current.Length - 3).ToArray();
             old[0] = 0x9b;
+            Assert.False(Read(old).AllowOfflineFeatureEvents);
             Assert.False(Read(old).AllowLocalNodeLockedActivations);
             Assert.Null(Read(old).ReassignmentCooldownDays);
         }

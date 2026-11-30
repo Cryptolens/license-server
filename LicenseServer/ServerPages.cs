@@ -90,7 +90,7 @@ namespace LicenseServer
                     new XElement("p", new XAttribute("class", "license-list-description"), "Licenses currently loaded on this server."),
                     string.IsNullOrWhiteSpace(AdminPassword) ? null : new XElement("div", new XAttribute("class", "license-toolbar-actions"),
                         Program.LocalFiles?.CanImport == true ? ImportLicenseControl() : null,
-                        ExportControl())));
+                        ExportControl(featureEvents: false), ExportControl(featureEvents: true))));
                 licenses.Add(new XElement("script", new XAttribute("src", "/assets/license-actions.js"), new XAttribute("defer", "defer"), string.Empty));
                 WritePage(response, "/licenses", "Licenses", licenses);
             }
@@ -118,6 +118,7 @@ namespace LicenseServer
             var settings = new XElement("dl", new XAttribute("class", "settings"),
                 Field("Configuration Source", configurationSource),
                 Field("Offline Mode", Program.attemptToRefresh ? "Disabled" : "Enabled"),
+                Field("Offline Feature Events", !Program.attemptToRefresh && Program.OfflineFeatureEventsUntil > DateTimeOffset.UtcNow ? "Enabled" : "Disabled"),
                 Field("Local Floating Licensing", floating == null ? "Disabled" : "Enabled"),
                 Field("Local Node-Locked Assignments", named == null ? "Disabled" : "Enabled"),
                 Field("Cache Length", cacheLength));

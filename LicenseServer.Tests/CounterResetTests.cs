@@ -41,7 +41,8 @@ namespace LicenseServer.Tests
         {
             using var connection = log.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = sql;
+            // This private fixture helper runs only SQL literals from the tests below on their temporary database.
+            command.CommandText = sql; // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
             return Convert.ToInt64(command.ExecuteScalar());
         }
 

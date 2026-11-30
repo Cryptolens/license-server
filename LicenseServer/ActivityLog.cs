@@ -80,8 +80,10 @@ namespace LicenseServer
 
         internal static ActivityEvent Request(APIMethod method, NameValueCollection form)
         {
-            int.TryParse(form["ProductId"], out var product);
+            int.TryParse(form["ProductId"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var product);
             var key = new LAKeyGeneral { ProductId = product, Key = form["Key"] };
+            if (method == APIMethod.RegisterEvent || method == APIMethod.RegisterEvents)
+                return new ActivityEvent(method.ToString(), key, form["MachineCode"]);
             var entry = new ActivityEvent(method.ToString(), key, form["MachineCode"])
             {
                 File = Program.FindLoadedLicense(key),
@@ -150,6 +152,7 @@ namespace LicenseServer
                         counter_id INTEGER, amount INTEGER, value_before INTEGER, value_after INTEGER);";
                     command.ExecuteNonQuery();
                     UsageCounters.CreateSchema(command);
+                    FeatureEvents.CreateSchema(command);
                     transaction.Commit();
                 }
             }
@@ -273,7 +276,7 @@ namespace LicenseServer
             return KeyLogStates.Unknown;
         }
 
-        internal void ExportCsv(TextWriter output)
+        internal void ExportCsv(TextWriter output, bool featureEvents = false)
         {
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: true))
@@ -281,7 +284,13 @@ namespace LicenseServer
             {
                 command.Transaction = transaction;
                 // Use only values recorded with the event. A license or its seat counts can change later.
-                command.CommandText = @"SELECT event_id AS Id, strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at, 'unixepoch') AS Time,
+                command.CommandText = featureEvents
+                    ? @"SELECT id AS Id, strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at, 'unixepoch') AS Time,
+                        strftime('%Y-%m-%dT%H:%M:%SZ', received_at, 'unixepoch') AS ReceivedUtc,
+                        product_id AS ProductId, license_key AS LicenseKey, machine_code AS MachineCode,
+                        feature_name AS FeatureName, event_name AS EventName, value AS Value, currency AS Currency,
+                        metadata AS Metadata, client_event_id AS ClientEventId FROM feature_events ORDER BY id"
+                    : @"SELECT event_id AS Id, strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at, 'unixepoch') AS Time,
                     event AS Event, state AS State, product_id AS Product, license_key AS LicenseKey, device AS MachineCode,
                     strftime('%Y-%m-%dT%H:%M:%SZ', lease_expiry, 'unixepoch') AS FloatingExpires,
                     machine_limit AS MaxNoOfMachines, node_assigned AS NodeMachines, floating_active AS FloatingMachines,
@@ -296,7 +305,7 @@ namespace LicenseServer
 
                     while (reader.Read())
                     {
-                        string eventName = reader["Event"] as string ?? KeyLogStates.DefaultEventName(
+                        string eventName = featureEvents ? null : reader["Event"] as string ?? KeyLogStates.DefaultEventName(
                             reader.GetInt16(reader.GetOrdinal("State")), reader["MachineCode"] as string);
                         for (int i = 0; i < columns.Length; i++)
                         {

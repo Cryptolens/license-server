@@ -68,8 +68,6 @@ namespace LicenseServer
             command.ExecuteNonQuery();
         }
 
-        private const string LicenseFilter = "product_id=$product AND license_key=$key";
-
         private static SqliteCommand Command(SqliteTransaction transaction, LAKeyGeneral license)
         {
             var command = transaction.Connection.CreateCommand();
@@ -99,7 +97,7 @@ namespace LicenseServer
 
                 ApplyDue(transaction, license, now);
                 var previous = new Dictionary<string, int>(StringComparer.Ordinal);
-                command.CommandText = "SELECT name,quota FROM counter_reset_rules WHERE " + LicenseFilter;
+                command.CommandText = "SELECT name,quota FROM counter_reset_rules WHERE product_id=$product AND license_key=$key";
                 using (var reader = command.ExecuteReader())
                     while (reader.Read()) previous.Add(reader.GetString(0), reader.GetInt32(1));
 
@@ -126,7 +124,7 @@ namespace LicenseServer
 
                 foreach (string removed in previous.Keys)
                 {
-                    command.CommandText = "DELETE FROM counter_reset_rules WHERE " + LicenseFilter + " AND name=$name";
+                    command.CommandText = "DELETE FROM counter_reset_rules WHERE product_id=$product AND license_key=$key AND name=$name";
                     name.Value = removed;
                     command.ExecuteNonQuery();
                 }
@@ -139,7 +137,8 @@ namespace LicenseServer
             using (var command = Command(transaction, license))
             {
                 command.Parameters.AddWithValue("$now", now);
-                command.CommandText = "SELECT name,frequency,quota FROM counter_reset_rules WHERE " + LicenseFilter + " AND next_reset <= $now ORDER BY name";
+                command.CommandText = @"SELECT name,frequency,quota FROM counter_reset_rules
+                    WHERE product_id=$product AND license_key=$key AND next_reset <= $now ORDER BY name";
                 var due = new List<CounterResetRule>();
                 using (var reader = command.ExecuteReader())
                     while (reader.Read())
@@ -150,7 +149,8 @@ namespace LicenseServer
                 foreach (var rule in due)
                 {
                     ChangeBalances(transaction, license, rule.Name, rule.Default, true, now);
-                    command.CommandText = "UPDATE counter_reset_rules SET last_reset=$now,next_reset=$next WHERE " + LicenseFilter + " AND name=$name";
+                    command.CommandText = @"UPDATE counter_reset_rules SET last_reset=$now,next_reset=$next
+                        WHERE product_id=$product AND license_key=$key AND name=$name";
                     next.Value = NextReset(now, rule.Freq);
                     name.Value = rule.Name;
                     command.ExecuteNonQuery();
@@ -163,8 +163,8 @@ namespace LicenseServer
             using (var command = Command(transaction, license))
             {
                 command.Parameters.AddWithValue("$name", name);
-                const string counters = LicenseFilter + " AND machine_code='' AND name=$name";
-                command.CommandText = "SELECT object_id,int_value FROM usage_counters WHERE " + counters + " ORDER BY object_id";
+                command.CommandText = @"SELECT object_id,int_value FROM usage_counters
+                    WHERE product_id=$product AND license_key=$key AND machine_code='' AND name=$name ORDER BY object_id";
                 var changes = new List<ActivityEvent>();
                 using (var reader = command.ExecuteReader())
                 {
@@ -180,7 +180,9 @@ namespace LicenseServer
                     }
                 }
 
-                command.CommandText = "UPDATE usage_counters SET int_value=" + (reset ? "$value" : "int_value+$value") + " WHERE " + counters;
+                command.CommandText = @"UPDATE usage_counters SET int_value=CASE WHEN $reset THEN $value ELSE int_value+$value END
+                    WHERE product_id=$product AND license_key=$key AND machine_code='' AND name=$name";
+                command.Parameters.AddWithValue("$reset", reset);
                 command.Parameters.AddWithValue("$value", value);
                 command.ExecuteNonQuery();
                 foreach (var change in changes) ActivityLog.Write(transaction, change, KeyLogStates.Success);

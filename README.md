@@ -228,6 +228,12 @@ For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `Ena
 
 Importing a newer signed file updates the allowance for the current period by the quota difference. If three of five runs have been used, raising the quota to ten leaves seven. Reimporting the same file preserves those seven. A frequency change takes effect after the current period ends. **Export Activity** includes `CounterReset` and `CounterQuotaChanged` events for the affected data objects.
 
+##### Recording feature events offline
+
+On the License Server configuration page, enable **Offline Mode** and **Allow Offline Feature Events**, generate the signed Configuration Data, and restart the server with it. Applications can then post to `/api/ai/RegisterEvent` or `/api/ai/RegisterEvents` without a loaded license. Supply `ProductId` if you include a license key. Online servers forward these requests to Devolens.
+
+For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` records one build. To download the application events stored in SQLite, open **Licenses**, select **Export Feature Events**, and enter the administrator password. Previously collected events remain available after collection is disabled.
+
 ##### Exporting activity
 
 Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download CSV**. The file contains one row per event in recorded order.

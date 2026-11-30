@@ -235,11 +235,19 @@ namespace LicenseServer.Tests
             Assert.Equal(3, (int)JObject.Parse(result)["DataObjects"].Single()["IntValue"]);
         }
 
-        [Fact]
-        public async Task ActivityDownloadRequiresTheAdministratorAndReturnsStableCsv()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task DownloadRequiresTheAdministratorAndReturnsStableCsv(bool featureEvents)
         {
             var log = new ActivityLog(DatabasePath);
             log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
+            if (featureEvents)
+            {
+                var fields = HttpUtility.ParseQueryString("FeatureName=Build&EventName=Finished&token=private-test-token");
+                var entry = ActivityEvent.Request(APIMethod.RegisterEvent, fields);
+                Assert.Equal(0, (int)JObject.Parse(FeatureEvents.Register(log, entry, fields, false, policy.ValidUntil))["Result"]);
+            }
             const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
             var previous = Environment.GetEnvironmentVariable(variable);
             var password = Guid.NewGuid().ToString("N");
@@ -256,7 +264,7 @@ namespace LicenseServer.Tests
             async Task<HttpResponseMessage> Download(string supplied, bool crossSite = false)
             {
                 var accepted = listener.GetContextAsync();
-                using var request = new HttpRequestMessage(HttpMethod.Post, ServerPages.ExportPath);
+                using var request = new HttpRequestMessage(HttpMethod.Post, featureEvents ? ServerPages.FeatureExportPath : ServerPages.ExportPath);
                 request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["password"] = supplied });
                 if (crossSite) request.Headers.TryAddWithoutValidation("Origin", "https://other.example");
                 var sending = client.SendAsync(request);
@@ -277,19 +285,29 @@ namespace LicenseServer.Tests
                 using var download = await Download(password);
                 Assert.Equal(HttpStatusCode.OK, download.StatusCode);
                 Assert.Equal("attachment", download.Content.Headers.ContentDisposition.DispositionType);
-                Assert.Equal("license-activity.csv", download.Content.Headers.ContentDisposition.FileName.Trim('"'));
+                Assert.Equal(featureEvents ? "feature-events.csv" : "license-activity.csv", download.Content.Headers.ContentDisposition.FileName.Trim('"'));
                 Assert.Equal("text/csv", download.Content.Headers.ContentType.MediaType);
                 Assert.Equal("utf-8", download.Content.Headers.ContentType.CharSet);
                 Assert.True(download.Headers.CacheControl.NoStore);
                 var text = await download.Content.ReadAsStringAsync();
                 Assert.DoesNotContain(password, text);
-                Assert.StartsWith("Id,Time,Event,State,Product,LicenseKey,MachineCode,FloatingExpires,MaxNoOfMachines,NodeMachines,FloatingMachines,DOId,DOIntValue\r\n", text);
                 var check = Assert.Single(ReadCsv(text));
-                Assert.Equal("GetKey", check["Event"]);
-                Assert.Equal("-1", check["State"]);
-                Assert.Equal("", check["MaxNoOfMachines"]);
+                if (featureEvents)
+                {
+                    Assert.StartsWith("Id,Time,ReceivedUtc,ProductId,LicenseKey,MachineCode,FeatureName,EventName,Value,Currency,Metadata,ClientEventId\r\n", text);
+                    Assert.Equal("Finished", check["EventName"]);
+                    Assert.Equal("Build", check["FeatureName"]);
+                    Assert.DoesNotContain("private-test-token", text);
+                }
+                else
+                {
+                    Assert.StartsWith("Id,Time,Event,State,Product,LicenseKey,MachineCode,FloatingExpires,MaxNoOfMachines,NodeMachines,FloatingMachines,DOId,DOIntValue\r\n", text);
+                    Assert.Equal("GetKey", check["Event"]);
+                    Assert.Equal("-1", check["State"]);
+                    Assert.Equal("", check["MaxNoOfMachines"]);
+                    Assert.True(Guid.TryParse(check["Id"], out _));
+                }
                 Assert.EndsWith("Z", check["Time"]);
-                Assert.True(Guid.TryParse(check["Id"], out _));
                 using var second = await Download(password);
                 Assert.Equal(text, await second.Content.ReadAsStringAsync());
             }

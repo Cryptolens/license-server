@@ -79,7 +79,7 @@
 
     for (const action of actions) {
         const form = action.querySelector("form");
-        if (form.id === "activity-export") {
+        if (form.id === "activity-export" || form.id === "feature-events-export") {
             // Let the browser stream the attachment directly to its downloads folder.
             form.addEventListener("submit", () => setTimeout(() => dialog.open ? dialog.close() : form.reset(), 0));
         } else {

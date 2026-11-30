@@ -13,22 +13,24 @@ namespace LicenseServer
         internal const string ImportPath = "/licenses/import";
         internal const string RemovePath = "/licenses/remove";
         internal const string ExportPath = "/licenses/export-activity";
+        internal const string FeatureExportPath = "/licenses/export-feature-events";
 
-        private static XElement ExportControl() => LicenseAction("Export Activity", new XElement("form",
-            new XAttribute("id", "activity-export"), new XAttribute("class", "license-form"),
-            new XAttribute("method", "post"), new XAttribute("action", ExportPath),
-            new XElement("p", "Download activity and seat counts recorded by this license server."),
+        private static XElement ExportControl(bool featureEvents) => LicenseAction(featureEvents ? "Export Feature Events" : "Export Activity", new XElement("form",
+            new XAttribute("id", featureEvents ? "feature-events-export" : "activity-export"), new XAttribute("class", "license-form"),
+            new XAttribute("method", "post"), new XAttribute("action", featureEvents ? FeatureExportPath : ExportPath),
+            new XElement("p", featureEvents ? "Download feature events submitted by applications." : "Download activity and seat counts recorded by this license server."),
             AdminPasswordField(), ActionFooter("Download CSV")));
 
         internal static bool BeginActivityExport(HttpListenerContext context, ActivityLog log)
         {
             var request = context.Request;
             var response = context.Response;
+            bool featureEvents = request.Url.AbsolutePath == FeatureExportPath;
             response.Headers[HttpResponseHeader.CacheControl] = "no-store";
             bool Reject(int status, string message)
             {
                 response.StatusCode = status;
-                WritePage(response, "/licenses", "Export Activity", Panel(null, new XElement("div",
+                WritePage(response, "/licenses", featureEvents ? "Export Feature Events" : "Export Activity", Panel(null, new XElement("div",
                     new XElement("p", message), new XElement("a", new XAttribute("href", "/licenses"), "Back to Licenses"))));
                 return false;
             }
@@ -52,18 +54,19 @@ namespace LicenseServer
             }
 
             // The download owns this response. The license request loop can serve the next activation immediately.
-            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log));
+            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents));
         }
 
-        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log)
+        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents)
         {
             try
             {
                 response.ContentType = "text/csv; charset=utf-8";
-                response.Headers["Content-Disposition"] = "attachment; filename=\"license-activity.csv\"";
+                var filename = featureEvents ? "feature-events.csv" : "license-activity.csv";
+                response.Headers["Content-Disposition"] = "attachment; filename=\"" + filename + "\"";
                 response.SendChunked = true;
                 using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(true), 8192, true))
-                    log.ExportCsv(writer);
+                    log.ExportCsv(writer, featureEvents);
                 response.Close();
             }
             catch (Microsoft.Data.Sqlite.SqliteException)

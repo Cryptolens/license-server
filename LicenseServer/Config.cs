@@ -54,6 +54,8 @@ namespace LicenseServer
         public bool AllowLocalNodeLockedActivations { get; set; }
         [Key(12)]
         public int? ReassignmentCooldownDays { get; set; }
+        [Key(13)]
+        public bool AllowOfflineFeatureEvents { get; set; }
 
     }
 

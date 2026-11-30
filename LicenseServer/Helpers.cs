@@ -659,6 +659,18 @@ namespace LicenseServer
             return true;
         }
 
+        internal static bool SameOrigin(Uri origin, Uri target) =>
+            target.IsAbsoluteUri && target.UserInfo.Length == 0 && origin.Scheme == target.Scheme &&
+            origin.IdnHost == target.IdnHost && origin.Port == target.Port;
+
+        internal static HttpWebRequest CreateUpstreamRequest(Uri origin, Uri target)
+        {
+            if (!SameOrigin(origin, target)) throw new InvalidOperationException("The destination must use the configured upstream origin.");
+            var request = WebRequest.CreateHttp(target);
+            request.AllowAutoRedirect = false;
+            return request;
+        }
+
         public static string ForwardRequest(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context)
             => ForwardRequest(originalStream, newRequest, context, null);
 
@@ -666,13 +678,44 @@ namespace LicenseServer
         {
             if (activity != null) activity.Source = "forwarded";
 
-            using (var requestStream = newRequest.GetRequestStream())
-                requestStream.Write(originalStream, 0, originalStream.Length);
-
             byte[] output;
-            using (var upstream = newRequest.GetResponse())
-            using (var body = upstream.GetResponseStream())
-                output = ReadToByteArray(body);
+            var origin = newRequest.RequestUri;
+            for (int redirects = 0; ; redirects++)
+            {
+                newRequest.AllowAutoRedirect = false;
+                if (newRequest.Method != "GET" && newRequest.Method != "HEAD")
+                {
+                    using (var requestStream = newRequest.GetRequestStream())
+                        requestStream.Write(originalStream, 0, originalStream.Length);
+                }
+                using (var upstream = (HttpWebResponse)newRequest.GetResponse())
+                {
+                    int status = (int)upstream.StatusCode;
+                    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                    {
+                        using (var body = upstream.GetResponseStream()) output = ReadToByteArray(body);
+                        break;
+                    }
+
+                    var location = upstream.Headers[HttpResponseHeader.Location];
+                    if (redirects >= 10 || string.IsNullOrWhiteSpace(location) ||
+                        !Uri.TryCreate(newRequest.RequestUri, location, out var next) || !SameOrigin(origin, next))
+                    {
+                        context.Response.StatusCode = (int)HttpStatusCode.BadGateway;
+                        var error = ErrorResponse("The upstream returned an unsupported redirect.");
+                        Program.Activity?.TryRecord(activity, KeyLogStates.Error);
+                        ReturnResponse(error, context);
+                        return error;
+                    }
+
+                    var redirected = CreateUpstreamRequest(origin, next);
+                    redirected.Method = (status == 303 && newRequest.Method != "HEAD") ||
+                        ((status == 301 || status == 302) && newRequest.Method == "POST") ? "GET" : newRequest.Method;
+                    if (redirected.Method != "GET") redirected.ContentType = newRequest.ContentType;
+                    redirected.UserAgent = newRequest.UserAgent;
+                    newRequest = redirected;
+                }
+            }
 
             var response = Encoding.UTF8.GetString(output);
             if (activity != null)
@@ -736,7 +779,9 @@ namespace LicenseServer
                 || !string.Equals(method.ToString(), parts[2], StringComparison.OrdinalIgnoreCase))
                 return APIMethod.Unknown;
 
-            var area = method == APIMethod.Activate || method == APIMethod.Deactivate || method == APIMethod.GetKey ? "key" : "data";
+            var area = "data";
+            if (method == APIMethod.RegisterEvent || method == APIMethod.RegisterEvents) area = "ai";
+            else if (method == APIMethod.Activate || method == APIMethod.Deactivate || method == APIMethod.GetKey) area = "key";
             return string.Equals(parts[1], area, StringComparison.OrdinalIgnoreCase) ? method : APIMethod.Unknown;
         }
 
@@ -1008,6 +1053,7 @@ namespace LicenseServer
         GetKey = 4,
         Deactivate = 5,
         AddDataObjectToKey, ListDataObjectsToKey, AddDataObjectToMachineCode, ListDataObjectsToMachineCode,
-        IncrementIntValueToMachineCode, DecrementIntValueToMachineCode
+        IncrementIntValueToMachineCode, DecrementIntValueToMachineCode,
+        RegisterEvent, RegisterEvents
     }
 }
