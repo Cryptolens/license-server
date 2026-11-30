@@ -19,13 +19,26 @@ namespace LicenseServer
                 publisher_object INTEGER NOT NULL, PRIMARY KEY(product_id,license_key,machine_code,object_id));
                 CREATE INDEX IF NOT EXISTS ix_usage_counters_id ON usage_counters(object_id)";
             command.ExecuteNonQuery();
+            CounterResets.CreateSchema(command);
         }
 
         internal static void Seed(SqliteTransaction transaction, LAKeyGeneral license, LAResult file)
         {
             if (file?.PublisherVerified != true || file.LicenseKey.DataObjects == null) return;
+
             using (var command = ScopedCommand(transaction, license, ""))
             {
+                if (file.ActivationFileName != null)
+                {
+                    if (!CounterResets.Import(transaction, license, file, DateTimeOffset.UtcNow.ToUnixTimeSeconds())) return;
+                }
+                else
+                {
+                    // Once a file supplies the counters, a cached activation cannot replace their definitions.
+                    command.CommandText = "SELECT EXISTS(SELECT 1 FROM counter_reset_revisions WHERE product_id=$product AND license_key=$key)";
+                    if ((long)command.ExecuteScalar() != 0) return;
+                }
+
                 command.CommandText = @"INSERT INTO usage_counters(product_id,license_key,machine_code,object_id,name,string_value,int_value,publisher_object)
                     VALUES($product,$key,$machine,$id,$name,$text,$value,1)
                     ON CONFLICT(product_id,license_key,machine_code,object_id) DO UPDATE
@@ -36,6 +49,7 @@ namespace LicenseServer
                 var value = command.Parameters.Add("$value", SqliteType.Integer);
                 foreach (var obj in file.LicenseKey.DataObjects)
                 {
+                    if (obj.Name == CounterResets.PolicyName) continue;
                     id.Value = obj.Id;
                     name.Value = (object)obj.Name ?? DBNull.Value;
                     text.Value = (object)obj.StringValue ?? DBNull.Value;
@@ -75,11 +89,12 @@ namespace LicenseServer
                 return Deny("An assigned machine code is required.");
 
             using (var connection = log.Open())
-            using (var transaction = connection.BeginTransaction(deferred: listing))
+            using (var transaction = connection.BeginTransaction(deferred: listing && machineScope))
             using (var command = ScopedCommand(transaction, entry.License, machine))
             {
                 entry.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var error = CheckOwner(command, entry.License, machine, file, named, files);
+                if (error == null && !machineScope) CounterResets.ApplyDue(transaction, entry.License, entry.Time);
                 if (listing)
                 {
                     var response = error == null ? List(command, form["Contains"]) : Helpers.ErrorResponse(error);
@@ -139,7 +154,8 @@ namespace LicenseServer
         private static string List(SqliteCommand command, string filter)
         {
             command.CommandText = "SELECT object_id,name,string_value,int_value FROM usage_counters WHERE " + ScopeFilter +
-                " AND ($filter='' OR instr(name,$filter)>0) ORDER BY object_id";
+                " AND name IS NOT $policy AND ($filter='' OR instr(name,$filter)>0) ORDER BY object_id";
+            command.Parameters.AddWithValue("$policy", CounterResets.PolicyName);
             command.Parameters.AddWithValue("$filter", filter ?? "");
             var objects = new List<object>();
             using (var reader = command.ExecuteReader())
@@ -163,6 +179,7 @@ namespace LicenseServer
             entry.Amount = openingValue;
             string name = form["Name"];
             string text = form["StringValue"];
+            if (name == CounterResets.PolicyName) return "The counter reset policy is reserved for the publisher.";
             if (name?.Length > 100 || text?.Length > 10000)
             {
                 entry.DeniedState = KeyLogStates.CounterAddDenied;
@@ -218,7 +235,8 @@ namespace LicenseServer
             entry.Amount = increment ? Math.Abs(value) : -Math.Abs(value);
             command.Parameters.AddWithValue("$id", objectId);
             command.Parameters.AddWithValue("$name", (object)name ?? DBNull.Value);
-            command.CommandText = "SELECT object_id,int_value FROM usage_counters WHERE " + ScopeFilter +
+            command.Parameters.AddWithValue("$policy", CounterResets.PolicyName);
+            command.CommandText = "SELECT object_id,int_value FROM usage_counters WHERE " + ScopeFilter + " AND name IS NOT $policy" +
                 (byName ? " AND name=$name ORDER BY object_id LIMIT 1" : " AND object_id=$id");
             using (var reader = command.ExecuteReader())
             {

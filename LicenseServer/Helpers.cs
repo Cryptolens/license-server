@@ -641,7 +641,14 @@ namespace LicenseServer
                 result.HasSignedDeviceList = result.PublisherVerified && devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array;
                 result.HasSignedAssignmentFields = result.SignedMachineLimit.HasValue
                     && (devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array || devices?.Type == Newtonsoft.Json.Linq.JTokenType.Null);
+                if (result.PublisherVerified)
+                    result.ResetRules = CounterResets.ReadRules(result.LicenseKey.DataObjects);
 
+            }
+            catch (InvalidDataException ex)
+            {
+                errorMessage = ex.Message;
+                return false;
             }
             catch (Exception)
             {

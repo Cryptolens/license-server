@@ -220,6 +220,14 @@ Pass `ProductId` and `Key` for both scopes, and `MachineCode` for machine counte
 
 The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports. Installations upgrading from the encrypted `usage` folder start with these opening balances.
 
+##### Resetting a license counter
+
+For five CI runs per day, create a license-key data object named `runs` with an initial integer value of 5. Set the string value of a second data object named `cryptolens_dobjreset` to `[{"Name":"runs","Freq":1,"Default":5}]`. Download the signed activation file and import it on the **Licenses** page. A product-level rule supplies the default for issued files. A rule on the license key replaces the whole list for that license, and an empty list (`[]`) disables resets.
+
+For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. The first counter read or change after midnight UTC restores the allowance once, including after downtime. For a frequency greater than one, resets fall on UTC days of the year divisible by `Freq` (1 through 366). The schedule applies to matching license-key counters. Machine counters keep their own balances.
+
+Importing a newer signed file updates the allowance for the current period by the quota difference. If three of five runs have been used, raising the quota to ten leaves seven. Reimporting the same file preserves those seven. A frequency change takes effect after the current period ends. **Export Activity** includes `CounterReset` and `CounterQuotaChanged` events for the affected data objects.
+
 ##### Exporting activity
 
 Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download CSV**. The file contains one row per event in recorded order.

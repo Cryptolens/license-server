@@ -49,6 +49,11 @@ namespace LicenseServer.Tests
                 ActivatedMachines = ids.Select(id => new ActivationDataPIV3 { Mid = id, Time = signedAt }).ToList() };
             if (openingValue.HasValue)
                 payload.DataObjects = new List<SKM.V3.DataObject> { new SKM.V3.DataObject { Id = 19, Name = "runs", IntValue = openingValue.Value } };
+            return SignTestLicense(payload);
+        }
+
+        private LAResult SignTestLicense(LicenseKeyPI payload)
+        {
             var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
             var file = Path.Combine(directory.FullName, "license.skm");
             File.WriteAllText(file, JsonConvert.SerializeObject(new { LicenseKey = Convert.ToBase64String(bytes),
