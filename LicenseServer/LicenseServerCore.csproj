@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net461;net5.0;net6.0</TargetFrameworks>
+    <TargetFrameworks>net461;net5.0;net6.0;net10.0</TargetFrameworks>
     <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 
@@ -37,9 +37,17 @@
 
   <ItemGroup>
     <PackageReference Include="Cryptolens.Licensing.CrossPlatform" Version="4.0.34" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="MessagePack" Version="2.2.85" />
     <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="5.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LicenseServer.Tests" />
+    <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\license-actions.js;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
+      <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>
@@ -49,9 +57,14 @@
     </None>
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net461'">
     <Reference Include="System.Web" />
   </ItemGroup>
+
+  <!-- Keep both SQLite native libraries beside the portable Framework executable. -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net461' and '$(PlatformTarget)' == '' and '$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'AnyCPU' or '$(Platform)' == '')">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+  </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net5.0'">
     <PackageReference Include="MessagePack">

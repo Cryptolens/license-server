@@ -50,6 +50,14 @@ namespace LicenseServer
         public string WebAPILogAccessToken { get; set; }
         [Key(10)]
         public string PathToConfigFile { get; set; }
+        [Key(11)]
+        public bool AllowLocalNodeLockedActivations { get; set; }
+        [Key(12)]
+        public int? ReassignmentCooldownDays { get; set; }
+        [Key(13)]
+        public bool AllowOfflineFeatureEvents { get; set; }
+        [Key(14)]
+        public int? LogRetentionDays { get; set; }
 
     }
 

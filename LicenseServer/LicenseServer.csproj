@@ -58,7 +58,14 @@
     <Compile Include="LicenseAndActivation.cs" />
     <Compile Include="LicenseKeyPI.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="ServerPages.cs" />
+    <Compile Include="LicensePage.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
+      <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />

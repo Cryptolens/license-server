@@ -1,0 +1,23 @@
+name: license-server
+services:
+  license-server:
+    image: devolens/license-server:2.13-container.3
+    platform: linux/amd64
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "${LICENSE_SERVER_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      LICENSE_SERVER_ADMIN_PASSWORD: "${LICENSE_SERVER_ADMIN_PASSWORD:-}"
+      cryptolens_configurationstring: "${cryptolens_configurationstring:-}"
+      LICENSE_SERVER_CONFIG_FILE: /run/license-server-site/license-server-config.txt
+    volumes:
+      - ./site:/run/license-server-site:ro
+      - license-data:/var/lib/license-server
+      - ./site/licenses:/var/lib/license-server/licensefiles:ro
+
+volumes:
+  license-data:

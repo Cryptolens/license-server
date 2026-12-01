@@ -9,6 +9,12 @@
 
 ![](example.png)
 
+## Docker
+
+Set `cryptolens_configurationstring` to the signed Configuration Data and run `docker compose up -d` from `container/`. [Docker setup for Windows, macOS and Linux](container/README.md)
+
+The local test archive is at `artifacts/test-only/license-server-2.13-container.3-linux-amd64/license-server-2.13-container.3-linux-amd64.tar.gz`. Release maintainers can generate a signed offline bundle with the [packaging script](container/package.sh).
+
 ## Getting started
 Since v2.12-rc, there are two ways you can configure the server. Either, you can use the [pre-built version](https://github.com/Cryptolens/license-server/releases) of the server or you can use the configuration string from [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False) and build the server yourself.
 
@@ -33,6 +39,9 @@ If you need the local floating license server and cannot use environment variabl
 The license server can be compiled on most operating systems and the process is as follows:
 
 #### Install .NET
+
+> To build all targets in the current checkout, use the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The .NET 6 instructions below apply to older releases.
+
 To install .NET, visit https://dotnet.microsoft.com/en-us/download/dotnet/6.0 and download the SDK (i.e. not the runtime).
 
 #### Configuring the server
@@ -129,6 +138,9 @@ C:\> LicenseServer.exe 8080 10 work-offline "C:\Users\User Name\Downloads";"C:\t
 ```
 
 ##### Floating licenses offline
+
+On the local **Licenses** page, expand a license to see its active floating leases, with the user or device ID, optional friendly name and expiry. The server stores identified leases in `license-service.sqlite`, including leases on unlimited licenses. To display a person's name, the application can send it as `FriendlyName` when activating. Released and expired leases leave the active list.
+
 If you want to use [floating licensing](https://help.cryptolens.io/licensing-models/floating) in offline mode (for example, to restrict the maximum number of containers a user can start), it can be done as follows:
 
 1. Visit [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver) and copy the "License server configuration" and "RSA Public Key".
@@ -156,6 +168,8 @@ If you need to deactivate machine earlier, you can use the Deactivate method wit
 var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "key", MachineCode = "machine", LicenseServerUrl = "http://192.168.0.2:8080", Floating = true });
 ```
 
+The server stores limited floating seats in the `floating_leases` table of `license-service.sqlite` under the configured cache folder, or its working directory by default. Restarts preserve the existing expiry. The server needs write access to that folder. When upgrading from an in-memory version, allow its outstanding leases to expire before issuing new seats.
+
 To obtain the list of all activated floating machines, you can use the GetKey call:
 
 ```cs
@@ -165,15 +179,72 @@ var result = Key.GetKey(token: "", productId: 3349, key: "", LicenseServerUrl: "
 var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
 
+##### Import and Remove License Files
+
+With a current signed configuration, a publisher public key and a positive cache length, set `LICENSE_SERVER_ADMIN_PASSWORD` and restart the server to enable file management. With Docker Compose, apply the environment change with `docker compose up -d`. Use HTTPS for remote administration.
+
+On **Licenses**, open **Import License File**, select a signed `.skm` file and enter the administrator password. The server verifies the signature, saves the original file in `license-service.sqlite`, and loads it immediately. Import a more recently signed file for the same product and key to replace it. To delete the upload, expand the license and select **Remove Uploaded License**. Replacement and removal preserve local seat history and assignments. Previously issued client responses follow the application's signature freshness policy.
+
+Files placed in the activation folder are read into memory at startup. SQLite records their product and key so an old response cache cannot restore a removed file. Replace or remove those files in their folder, then restart the server. If the same license exists in both locations, the folder takes priority and the dashboard identifies the unused upload. The signed server configuration still comes from your deployment settings.
+
+##### Named Users and Node-Locked Devices Offline
+
+The **Licenses** page shows each license's named-user assignments separately from its floating leases. An administrator can enter a friendly name when assigning a user or device. The ID and friendly name are stored together in SQLite. On **Overview**, **Active Floating Leases** shows the next five leases to expire, and **Recent Named-User Activations** shows the five most recently active assignments. Select a license key to open its full list.
+
+Enable **Allow Local Node-Locked Activations** when generating the signed server configuration. Set a positive cache length. Leave the reassignment cooldown blank or enter `0` to reuse a seat immediately after removal. Enter a positive number to hold the seat for that many days.
+
+1. Put the publisher-signed license file in the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
+2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
+3. Point the application at the local server, use `SignMethod=1`, and verify the response with the local server public key shown on the configuration page.
+
+To remove a user or device, open its license, select **Remove Assignment** beside the ID, and enter the administrator password. With a positive cooldown, the assignment ends immediately and the seat still counts toward the limit until the time shown under **Seats in Cooldown**. Other available seats can be assigned during that time.
+
+With **Allow Local Node-Locked Activations** enabled, the server handles `Activate`, `GetKey` and `Deactivate` locally, regardless of the general offline-mode setting. A regular `Activate` requires an assigned device or user ID. An unknown license or unassigned ID returns a local error. `GetKey` lists the current assignments and, when local floating licensing is enabled, active floating leases. Only the site administrator can release a named assignment. To release a local floating lease, call `Deactivate` with `Floating=true`.
+
+With both modes enabled, a five-seat license allows five node-locked assignments and five concurrent floating leases. Releasing a node-locked seat stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
+
+For extra floating seats, send `MaxOverdraft` with each floating `Activate`, including renewals. The default is zero. For example, `MaxOverdraft=2` on a five-seat license allows seven concurrent floating leases. The Licenses page shows the seat type. The signed machine ID starts with `floating:` for a regular seat or `floating-overdraft:` for an overdraft seat.
+
 ##### Usage-based licensing offline
-If the license server is set to work offline, it is still possible to collect information about usage (that is stored in data objects) and bill your clients for it.
-At the time of writing, only data objects associated with a license key can be used.
 
-To get started, please follow the same steps as described in the [floating license offline](#floating-licenses-offline) section. When creating the configuration file, please make sure that _offline mode_ is enabled.
+Enable offline mode, configure the publisher public key and a positive cache length, and load a current signed license. Applications can use the following Data API methods on the local server.
 
-When this is done, all usage information will be stored in the "usage" folder. The structure of the logs is described here: [https://eprint.iacr.org/2021/937](https://eprint.iacr.org/2021/937)
+| Operation | Shared license counter | Counter on an assigned machine |
+| --- | --- | --- |
+| Create | `AddDataObjectToKey` | `AddDataObjectToMachineCode` |
+| Read current values | `ListDataObjectsToKey` | `ListDataObjectsToMachineCode` |
+| Increase | `IncrementIntValueToKey` | `IncrementIntValueToMachineCode` |
+| Decrease | `DecrementIntValueToKey` | `DecrementIntValueToMachineCode` |
 
-> **Note:** The license file in the `licensefiles` folder needs to have the data objects that will be incremented or decremented. Otherwise, the license server will throw an error.
+Pass `ProductId` and `Key` for both scopes, and `MachineCode` for machine counters. Add returns the object ID. Increment and Decrement accept the ID or name and an `IntValue` amount. With `EnableBound=true`, the resulting value must be at or below `Bound` for an increment, or at or above it for a decrement. If the request is denied, the balance stays at its previous value.
+
+The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports. Installations upgrading from the encrypted `usage` folder start with these opening balances.
+
+##### Resetting a license counter
+
+For five CI runs per day, create a license-key data object named `runs` with an initial integer value of 5. Set the string value of a second data object named `cryptolens_dobjreset` to `[{"Name":"runs","Freq":1,"Default":5}]`. Download the signed activation file and import it on the **Licenses** page. A product-level rule supplies the default for issued files. A rule on the license key replaces the whole list for that license, and an empty list (`[]`) disables resets.
+
+For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. The first counter read or change after midnight UTC restores the allowance once, including after downtime. For a frequency greater than one, resets fall on UTC days of the year divisible by `Freq` (1 through 366). The schedule applies to matching license-key counters. Machine counters keep their own balances.
+
+Importing a newer signed file updates the allowance for the current period by the quota difference. If three of five runs have been used, raising the quota to ten leaves seven. Reimporting the same file preserves those seven. A frequency change takes effect after the current period ends. **Export Activity** includes `CounterReset` and `CounterQuotaChanged` events for the affected data objects.
+
+##### Recording feature events offline
+
+On the License Server configuration page, enable **Offline Mode** and **Allow Offline Feature Events**, generate the signed Configuration Data, and restart the server with it. Applications can then post to `/api/ai/RegisterEvent` or `/api/ai/RegisterEvents` without a loaded license. Supply `ProductId` if you include a license key. Online servers forward these requests to Devolens.
+
+For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` records one build. To download the application events stored in SQLite, open **Licenses**, select **Export Feature Events**, and enter the administrator password. Previously collected events remain available after collection is disabled.
+
+##### Exporting activity
+
+Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download CSV**. The file contains one row per event in recorded order.
+
+Each row has a stable `Id`, UTC `Time`, `Event` and numeric `State`. The server uses Devolens key-log codes where available. For example, `2014` is a regular floating activation, `2015` is an overdraft activation and `2024` is a floating capacity denial. A renewal keeps the same state as a grant and appears as `Renew`.
+
+For results without a hosted code, including `GetKey` and license imports, the server uses four local states. `-1` means success, `-2` means denied, `-3` means a server error and `-4` means the result is unknown.
+
+`Product`, `LicenseKey` and `MachineCode` identify the license and device where known. Seat snapshots show the signed limit (`MaxNoOfMachines`), assigned node-locked seats (`NodeMachines`) and active floating leases including overdraft (`FloatingMachines`) at the time of the request. `FloatingExpires` gives the recorded lease expiry in UTC. A blank cell means no value was recorded. A zero count means the server observed zero seats. Data-object operations can include `DOId` and `DOIntValue` for the object and integer amount involved.
+
+The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite keeps the original identifiers.
 
 
 ### Loading settings from a config file

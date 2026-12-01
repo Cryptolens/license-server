@@ -26,7 +26,13 @@ namespace LicenseServer
 {
     public class Helpers
     {
-        public static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating, APIMethod method = APIMethod.Unknown)
+        public static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, FloatingLeaseStore floatingLeases, APIMethod method = APIMethod.Unknown)
+        {
+            return ProcessActivateRequest(stream, licenseCache, cacheLength, newRequest, context, keysToUpdate, attemptToRefresh,
+                localFloatingServer, floatingLeases, method, null);
+        }
+
+        internal static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, FloatingLeaseStore floatingLeases, APIMethod method, ActivityEvent activity)
         {
             string bodyParams = System.Text.Encoding.Default.GetString(stream);
             var nvc = HttpUtility.ParseQueryString(bodyParams);
@@ -47,88 +53,181 @@ namespace LicenseServer
             int floatingTimeInterval = -1;
             int.TryParse(nvc.Get("FloatingTimeInterval"), out floatingTimeInterval);
 
+            activity = activity ?? ActivityEvent.Request(method, nvc);
+            activity.LocalFloating = localFloatingServer;
+            var lookup = new LAKey { ProductId = productId, Key = licenseKey, SignMethod = signMethod };
+            if (licenseCache.TryGetValue(lookup, out var loaded)) activity.File = loaded;
+
+            void Reply(string response)
+            {
+                ReturnResponse(response, context, activity);
+            }
+
+            void ReplyFromCache(string response)
+            {
+                if (method == APIMethod.Activate && floatingTimeInterval <= 0 &&
+                    !string.IsNullOrWhiteSpace(machineCode) && !NodeLockedAssignments.IsFloating(machineCode))
+                    activity.SuccessState = KeyLogStates.ExistingMachine;
+
+                Reply(response);
+            }
+
             LAResult result = null;
 
             var key = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = signMethod };
 
             var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = Math.Abs(signMethod-1) };
 
+            var named = Program.NamedAssignments;
+            var identity = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
+            var managedFile = Program.LocalFiles?.Manages(identity) == true;
+            if (managedFile)
+            {
+                if (!licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
+                {
+                    const string message = "This license is no longer loaded on this server.";
+                    Reply(ErrorResponse(message));
+                    return message;
+                }
+                bool uploaded = Program.LocalFiles.IsUploaded(identity);
+                if (uploaded && !Program.LocalFiles.CanUseUpload(result))
+                {
+                    const string message = "The signed configuration or uploaded license needs renewal.";
+                    Reply(ErrorResponse(message));
+                    return message;
+                }
+                if (uploaded && localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0)
+                    && (!result.HasSignedAssignmentFields || result.LicenseKey.MaxNoOfMachines < 0))
+                {
+                    const string message = "Local signing requires a signed device list and machine limit.";
+                    Reply(ErrorResponse(message));
+                    return message;
+                }
+                if ((!attemptToRefresh || (localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0)))
+                    && (DateTime.UtcNow - result.SignDate).TotalDays >= cacheLength && cacheLength > 0)
+                {
+                    const string message = "The loaded license file needs a current publisher signature.";
+                    Reply(ErrorResponse(message));
+                    return message;
+                }
+            }
+            if (named != null)
+            {
+                string error = null;
+                if (signMethod != 1) error = "SignMethod=1 is required for locally managed licenses.";
+                if (error == null && method == APIMethod.Activate && floatingTimeInterval > 0 && !localFloatingServer)
+                    error = "Local floating licensing is disabled.";
+                if (error != null)
+                {
+                    Reply(ErrorResponse(error));
+                    return error;
+                }
+
+                if (method == APIMethod.GetKey || floatingTimeInterval <= 0)
+                {
+                    var response = named.SignedResponse(identity, method == APIMethod.GetKey, machineCode,
+                        localFloatingServer ? floatingLeases : null, activity);
+                    Reply(response);
+                    return null;
+                }
+
+                error = named.CheckLicense(identity, out result, activity);
+                if (error != null)
+                {
+                    Reply(ErrorResponse(error));
+                    return error;
+                }
+            }
+
             if ((method == APIMethod.GetKey || floatingTimeInterval > 0) && localFloatingServer)
             {
                 if (signMethod == 0)
                 {
                     var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: SignMethod=1 is needed to use floating licensing offline." });
-                    ReturnResponse(error, context);
+                    Reply(error);
                     return $"SignMethod was not set to 1 for '{licenseKey}', which is needed to continue with the floating activation.";
                 }
 
                 if(Program.ConfigurationExpires != null && Program.ConfigurationExpires < DateTimeOffset.UtcNow)
                 {
                     var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: The configuration has expired. Please contact the vendor to receive a new version of the license server to continue to use floating licenses offline." });
-                    ReturnResponse(error, context);
+                    Reply(error);
                     return $"The configuration has expired. Please contact the vendor to receive a new version of the license server to continue to use floating licenses offline.";
                 }
 
                 //floating license
 
-                if (!licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
+                if (result == null && !licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
                 {
                     var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: could not find the license file (floating license)." });
-                    ReturnResponse(error, context);
+                    Reply(error);
                     return $"Could not find the license file for '{licenseKey}' to continue with the floating activation.";
                 }
 
-                if(result.LicenseKey.MaxNoOfMachines > 0 || method == APIMethod.GetKey)
+                if (method == APIMethod.GetKey)
                 {
-                    var activationData = new ConcurrentDictionary<string, ActivationData>();
-                    activatedMachinesFloating.TryGetValue(key, out activationData);
+                    var activeMachines = floatingLeases.GetActive(productId, licenseKey);
+                    Reply(SignFloatingResponse(result, null, null, activeMachines));
+                    return $"Floating license {licenseKey} returned successfully using a GetKey request. The data from the local license server is used.";
+                }
 
-                    if(activationData == null)
+                activity.File = result;
+                var endpoint = context.Request.RemoteEndPoint.ToString();
+                if (result.LicenseKey.MaxNoOfMachines > 0 || !string.IsNullOrWhiteSpace(machineCode))
+                {
+                    if (string.IsNullOrWhiteSpace(machineCode))
                     {
-                        activationData = activatedMachinesFloating.AddOrUpdate(key, x =>  new ConcurrentDictionary<string, ActivationData>(), (x, y) => y);
+                        Reply(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "MachineCode is required for a floating seat." }));
+                        return "A floating activation was missing its machine code.";
                     }
 
-                    if (method == APIMethod.GetKey)
-                    {
-                        FloatingResult(result, null, null, context, 1, activationData.Values.Where(x => x.FloatingExpires > DateTime.UtcNow).Select(x => new ActivationData { Time = x.Time, FloatingExpires = x.FloatingExpires, FriendlyName = x.FriendlyName, IP = x.IP, Mid = x.Mid }).ToList());
-                        return $"Floating license {licenseKey} returned successfully using a GetKey request. The data from the local license server is used.";
-                    }
+                    var response = floatingLeases.TryGrant(productId, licenseKey, machineCode, friendlyName,
+                        endpoint, floatingTimeInterval, result.LicenseKey.MaxNoOfMachines,
+                        activation => SignFloatingResponse(result, activation, machineCode, null), activity.MaxOverdraft ?? 0, activity,
+                        (connection, transaction) =>
+                        {
+                            if (Program.LocalFiles != null && !Program.LocalFiles.IsCurrent(transaction, identity, result))
+                                return "The loaded license has changed. Use the current license file.";
+                            return named?.CheckLicense(connection, transaction, identity, out _, false, activity);
+                        });
 
-                    var activation = new ActivationData();
-
-                    activationData.TryGetValue(machineCode, out activation);
-
-                    if(activation != null && activation.FloatingExpires >  DateTime.UtcNow)
-                    {
-                        activation.FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval);
-                        activation.FriendlyName = friendlyName;
-                        activation.IP = context.Request.RemoteEndPoint.ToString();
-                        FloatingResult(result, activation, machineCode, context);
-                        return $"Floating license {licenseKey} returned successfully.";
-                    }
-                    else if(activationData.Count(x=> x.Value.FloatingExpires > DateTime.UtcNow) < result.LicenseKey.MaxNoOfMachines)
-                    {
-                        activation = activationData.AddOrUpdate(machineCode, x=> new ActivationData { Mid = machineCode, Time = DateTime.UtcNow, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString() }, (x,y) => new ActivationData { Mid = machineCode, Time = y.Time, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString() });
-
-                        FloatingResult(result, activation, machineCode, context);
-                        return $"Floating license {licenseKey} returned successfully.";
-                    }
-                    else
+                    if (response == null)
                     {
                         var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Cannot activate the new device as the limit has been reached." });
-                        ReturnResponse(error, context);
+                        Reply(error);
                         return $"The limit of the number of concurrent devices for '{licenseKey}' was reached. Activation failed.";
                     }
 
-                    // return new license
+                    Reply(response);
                 }
                 else
                 {
-                    var activation = new ActivationData { Mid = machineCode, FriendlyName = friendlyName, IP = context.Request.RemoteEndPoint.ToString(), Time = DateTime.UtcNow, FloatingExpires = DateTime.UtcNow.AddSeconds(floatingTimeInterval) };
-                    FloatingResult(result, activation, machineCode, context);
-                    return $"Floating license {licenseKey} returned successfully.";
+                    // An unlimited request may omit its machine code. It has no identifiable user or device to track.
+                    var now = DateTime.UtcNow;
+                    var activation = new ActivationData { Mid = machineCode, Time = now, FloatingExpires = now.AddSeconds(floatingTimeInterval), FriendlyName = friendlyName, IP = endpoint };
+                    activity.LeaseExpiry = ToUnixTimestamp(activation.FloatingExpires.Value);
+                    activity.SuccessState = KeyLogStates.Activation;
+                    Reply(SignFloatingResponse(result, activation, machineCode, null));
                 }
 
+                return activity.LicenseValidationFailed ? $"The floating activation for '{licenseKey}' failed license validation."
+                    : $"Floating license {licenseKey} returned successfully.";
+            }
+            else if (managedFile)
+            {
+                // A manually supplied file stays authoritative and never becomes a disk-cache response.
+                if (attemptToRefresh && !Program.LocalFiles.IsUploaded(identity))
+                {
+                    try { ForwardRequest(stream, newRequest, context, activity); return null; }
+                    catch (WebException) { activity.Source = "local"; }
+                }
+                if (cacheLength > 0 && licenseCache.TryGetValue(key, out var file) && (DateTime.UtcNow - file.SignDate).TotalDays < cacheLength
+                    && (method == APIMethod.GetKey || (!string.IsNullOrWhiteSpace(machineCode)
+                        && file.LicenseKey.ActivatedMachines?.Any(device => device?.Mid == machineCode) == true)))
+                    ReplyFromCache(file.Response);
+                else
+                    Reply(ErrorResponse("The loaded license file does not authorize this request or signing format."));
+                return null;
             }
             else if (licenseCache.TryGetValue(key, out result) && (method == APIMethod.GetKey || result?.LicenseKey?.ActivatedMachines.Any(x=> x.Mid == machineCode) == true) && cacheLength > 0)
             {
@@ -139,12 +238,14 @@ namespace LicenseServer
 
                     try
                     {
-                        result.Response = ForwardRequest(stream, newRequest, context);
+                        result.Response = ForwardRequest(stream, newRequest, context, activity);
                     }
                     catch (Exception ex) 
                     { 
                         if(ts.Days >= cacheLength)
                         {
+                            Program.Activity?.TryRecord(activity, KeyLogStates.Error);
+                            Reply(ErrorResponse("The hosted server could not refresh the expired cached license."));
                             if(method == APIMethod.GetKey)
                                 return $"Could not retrieve an updated license '{licenseKey}'.";
                             else
@@ -153,7 +254,8 @@ namespace LicenseServer
                         }
                         else if (attemptToRefresh)
                         {
-                            ReturnResponse(result.Response, context);
+                            activity.Source = "local";
+                            ReplyFromCache(result.Response);
 
                             if(method == APIMethod.GetKey)
                                 return $"Retrieved cached version of the license '{licenseKey}'.";
@@ -177,6 +279,7 @@ namespace LicenseServer
                         result.LicenseKey = resultObject.LicenseKey;
                     }
 
+                    result.ActivationFileName = null;
                     keysToUpdate.AddOrUpdate(key, x => result.Response, (x, y) => result.Response);
 
                     if (method == APIMethod.GetKey)
@@ -187,7 +290,7 @@ namespace LicenseServer
                 }
                 else
                 {
-                    ReturnResponse(result.Response, context);
+                    ReplyFromCache(result.Response);
                     if (method == APIMethod.GetKey)
                         return $"Retrieved cached version of the license '{licenseKey}'.";
                     else
@@ -200,7 +303,7 @@ namespace LicenseServer
 
                 try
                 {
-                    result.Response = ForwardRequest(stream, newRequest, context);
+                    result.Response = ForwardRequest(stream, newRequest, context, activity);
                 }
                 catch (WebException ex)
                 {
@@ -208,6 +311,7 @@ namespace LicenseServer
                     {
                         var output = ReadToByteArray(ex.Response.GetResponseStream());
 
+                        Program.Activity?.TryRecord(activity, ActivityLog.ResponseState(Encoding.UTF8.GetString(output)));
                         context.Response.OutputStream.Write(output, 0, output.Length);
                         context.Response.KeepAlive = false;
                         context.Response.Close();
@@ -216,13 +320,13 @@ namespace LicenseServer
                     }
                     catch (Exception ex2)
                     {
-                        ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }), context);
+                        Reply(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }));
                         return $"Could not contact the server (api.cryptolens.io:443) for license '{licenseKey}' and machine code '{machineCode}'. Error message {ex2?.Message} and stack trace {ex2?.StackTrace}";
                     }
                 }
                 catch (Exception ex)
                 {
-                    ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }), context);
+                    Reply(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }));
                     return $"Could not contact the server (api.cryptolens.io:443) for license '{licenseKey}' and machine code '{machineCode}'. Error message {ex?.Message} and stack trace {ex?.StackTrace}";
                 }
 
@@ -270,79 +374,97 @@ namespace LicenseServer
         {
             if (signmetod == 1)
             {
-                var licenseKeyToReturn = new LicenseKeyPI { };
-
-                if (activations != null)
-                {
-                    licenseKeyToReturn.ActivatedMachines = activations.Select(x => new ActivationDataPIV3 {  FriendlyName = x.FriendlyName, IP = x.IP, Time = ToUnixTimestamp(x.Time.Value), Mid = $"floating:{x.Mid}", FloatingExpires = ToUnixTimestamp(x.FloatingExpires.Value)}).ToList();
-                }
-                else
-                {
-                    licenseKeyToReturn.ActivatedMachines = new List<ActivationDataPIV3>() { new ActivationDataPIV3 { Mid = $"floating:{machineCode}", Time =
-                          ToUnixTimestamp(activation.Time.Value), FriendlyName = activation.FriendlyName, IP = activation.IP, FloatingExpires = ToUnixTimestamp(activation.FloatingExpires.Value)  } };
-                }
-
-                licenseKeyToReturn.Block = result.LicenseKey.Block;
-                licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
-                licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
-
-                if (licenseKeyToReturn != null && result.LicenseKey.Customer != null)
-                {
-                    licenseKeyToReturn.Customer = new CustomerPI { CompanyName = result.LicenseKey.Customer.CompanyName, Created = ToUnixTimestamp(result.LicenseKey.Customer.Created), Email = result.LicenseKey.Customer.Email, Id = result.LicenseKey.Customer.Id, Name = result.LicenseKey.Customer.Name };
-                }
-
-                licenseKeyToReturn.DataObjects = result.LicenseKey.DataObjects;
-                licenseKeyToReturn.F1 = result.LicenseKey.F1;
-                licenseKeyToReturn.F2 = result.LicenseKey.F2;
-                licenseKeyToReturn.F3 = result.LicenseKey.F3;
-                licenseKeyToReturn.F4 = result.LicenseKey.F4;
-                licenseKeyToReturn.F5 = result.LicenseKey.F5;
-                licenseKeyToReturn.F6 = result.LicenseKey.F6;
-                licenseKeyToReturn.F7 = result.LicenseKey.F7;
-                licenseKeyToReturn.F8 = result.LicenseKey.F8;
-
-                licenseKeyToReturn.GlobalId = result.LicenseKey.GlobalId;
-                licenseKeyToReturn.MaxNoOfMachines = result.LicenseKey.MaxNoOfMachines;
-                licenseKeyToReturn.ID = result.LicenseKey.ID;
-                licenseKeyToReturn.Key = result.LicenseKey.Key;
-
-                licenseKeyToReturn.Notes = result.LicenseKey.Notes;
-                licenseKeyToReturn.Period = result.LicenseKey.Period;
-                licenseKeyToReturn.TrialActivation = result.LicenseKey.TrialActivation;
-                licenseKeyToReturn.ProductId = result.LicenseKey.ProductId;
-                licenseKeyToReturn.SignDate = ToUnixTimestamp(DateTime.UtcNow);
-
-                var data = Newtonsoft.Json.JsonConvert.SerializeObject(licenseKeyToReturn);
-
-                var signature = "";
-
-                byte[] dataSign = System.Text.UTF8Encoding.UTF8.GetBytes(data);
-
-                System.Security.Cryptography.RSACryptoServiceProvider rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048);
-
-                rsa.FromXmlString(Program.RSAServerKey);
-
-                byte[] signedData = rsa.SignData(dataSign, "SHA256");
-                signature = Convert.ToBase64String(signedData);
-
-                var result2 = Newtonsoft.Json.JsonConvert.SerializeObject(new RawResponse
-                {
-                    LicenseKey = Convert.ToBase64String(dataSign),
-                    Signature = signature,
-                    Message = "",
-                    Result = ResultType.Success
-                });
-
-                ReturnResponse(result2, context);
-            }
-            else
-            {
-
-
+                ReturnResponse(SignFloatingResponse(result, activation, machineCode, activations), context);
             }
         }
 
-        public static string ProcessDeactivateRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method, ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating)
+        private static string SignFloatingResponse(LAResult result, ActivationData activation, string machineCode, List<ActivationData> activations)
+        {
+            var machines = activations ?? new List<ActivationData> { activation };
+            return SignLocalResponse(result, machines.Select(FloatingResponseDevice).ToList(), Program.RSAServerKey);
+        }
+
+        internal static ActivationDataPIV3 FloatingResponseDevice(ActivationData device) => new ActivationDataPIV3
+        {
+            Mid = (device is FloatingDevice lease && lease.IsOverdraft ? "floating-overdraft:" : "floating:") + device.Mid, FriendlyName = device.FriendlyName, IP = device.IP,
+            Time = ToUnixTimestamp(device.Time.Value), FloatingExpires = ToUnixTimestamp(device.FloatingExpires.Value)
+        };
+
+        internal static string ErrorResponse(string message) =>
+            JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = message });
+
+        internal static string SignLocalResponse(LAResult result, List<ActivationDataPIV3> machines, string signingKey,
+            bool preservePublisherFields = false)
+        {
+            if (preservePublisherFields && result.LicenseKey.RawResponse != null)
+            {
+                var payload = Newtonsoft.Json.Linq.JObject.Parse(Encoding.UTF8.GetString(
+                    Convert.FromBase64String(result.LicenseKey.RawResponse.LicenseKey)));
+                payload.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase).Replace(Newtonsoft.Json.Linq.JArray.FromObject(machines));
+                payload.GetValue("SignDate", StringComparison.OrdinalIgnoreCase).Replace(ToUnixTimestamp(DateTime.UtcNow));
+                return SignPayload(payload.ToString(Formatting.None), signingKey);
+            }
+
+            var licenseKeyToReturn = new LicenseKeyPI { ActivatedMachines = machines };
+            if (preservePublisherFields) licenseKeyToReturn.AllowedMachines = result.LicenseKey.AllowedMachines;
+            licenseKeyToReturn.Block = result.LicenseKey.Block;
+            licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
+            licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
+
+            if (result.LicenseKey.Customer != null)
+            {
+                licenseKeyToReturn.Customer = new CustomerPI { CompanyName = result.LicenseKey.Customer.CompanyName, Created = ToUnixTimestamp(result.LicenseKey.Customer.Created), Email = result.LicenseKey.Customer.Email, Id = result.LicenseKey.Customer.Id, Name = result.LicenseKey.Customer.Name };
+            }
+
+            licenseKeyToReturn.DataObjects = result.LicenseKey.DataObjects;
+            licenseKeyToReturn.F1 = result.LicenseKey.F1;
+            licenseKeyToReturn.F2 = result.LicenseKey.F2;
+            licenseKeyToReturn.F3 = result.LicenseKey.F3;
+            licenseKeyToReturn.F4 = result.LicenseKey.F4;
+            licenseKeyToReturn.F5 = result.LicenseKey.F5;
+            licenseKeyToReturn.F6 = result.LicenseKey.F6;
+            licenseKeyToReturn.F7 = result.LicenseKey.F7;
+            licenseKeyToReturn.F8 = result.LicenseKey.F8;
+
+            licenseKeyToReturn.GlobalId = result.LicenseKey.GlobalId;
+            licenseKeyToReturn.MaxNoOfMachines = result.LicenseKey.MaxNoOfMachines;
+            licenseKeyToReturn.ID = result.LicenseKey.ID;
+            licenseKeyToReturn.Key = result.LicenseKey.Key;
+
+            licenseKeyToReturn.Notes = result.LicenseKey.Notes;
+            licenseKeyToReturn.Period = result.LicenseKey.Period;
+            licenseKeyToReturn.TrialActivation = result.LicenseKey.TrialActivation;
+            licenseKeyToReturn.ProductId = result.LicenseKey.ProductId;
+            licenseKeyToReturn.SignDate = ToUnixTimestamp(DateTime.UtcNow);
+
+            return SignPayload(JsonConvert.SerializeObject(licenseKeyToReturn), signingKey);
+        }
+
+        private static string SignPayload(string data, string signingKey)
+        {
+            byte[] dataSign = Encoding.UTF8.GetBytes(data);
+            string signature;
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048))
+            {
+                rsa.FromXmlString(signingKey);
+                signature = Convert.ToBase64String(rsa.SignData(dataSign, "SHA256"));
+            }
+
+            return Newtonsoft.Json.JsonConvert.SerializeObject(new RawResponse
+            {
+                LicenseKey = Convert.ToBase64String(dataSign),
+                Signature = signature,
+                Message = "",
+                Result = ResultType.Success
+            });
+        }
+
+        public static string ProcessDeactivateRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method, FloatingLeaseStore floatingLeases)
+        {
+            return ProcessDeactivateRequest(stream, newRequest, context, method, floatingLeases, null);
+        }
+
+        internal static string ProcessDeactivateRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method, FloatingLeaseStore floatingLeases, ActivityEvent activity)
         {
             string bodyParams = System.Text.Encoding.Default.GetString(stream);
             var nvc = HttpUtility.ParseQueryString(bodyParams);
@@ -356,165 +478,117 @@ namespace LicenseServer
             bool.TryParse(nvc.Get("Floating"), out floatingOption);
 
             var machineCode = nvc.Get("MachineCode");
+            activity = activity ?? ActivityEvent.Request(method, nvc);
+
+            if (Program.NamedAssignments != null && (!floatingOption || !Program.localFloatingServer))
+            {
+                const string message = "Only the site administrator can release a named-user or device assignment.";
+                ReturnResponse(ErrorResponse(message), context, activity);
+                return message;
+            }
 
             if (floatingOption)
             {
-                var key = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 1 };
-                var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 0 };
-
-                var machine = new ConcurrentDictionary<string, ActivationData>();
-                if (!activatedMachinesFloating.TryGetValue(key, out machine))
-                {
-                    activatedMachinesFloating.TryGetValue(keyAlt, out machine);
-                }
-
-                if (machine == null)
-                {
-                    ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Success }), context);
-                    return $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated earlier or never activated.";
-                }
-                else
-                {
-                    var actData = new ActivationData();
-                    machine.TryRemove(machineCode, out actData);
-                }
-
+                var released = floatingLeases.Release(productId, licenseKey, machineCode, activity);
                 ReturnResponse(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Success }), context);
-                return $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated successfully.";
-
+                return released
+                    ? $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated successfully."
+                    : $"The license '{licenseKey}' and machine code '{machineCode}' were deactivated earlier or never activated.";
             }
             else
             {
                 // forward the request since 
-                ForwardRequest(stream, newRequest, context);
+                ForwardRequest(stream, newRequest, context, activity);
             }
 
             return null;
 
         }
 
-        public static string ProcessIncrementDecrementValueRequest(byte[] stream, HttpWebRequest newRequest, HttpListenerContext context, APIMethod method)
-        {
-            string bodyParams = System.Text.Encoding.Default.GetString(stream);
-            var nvc = HttpUtility.ParseQueryString(bodyParams);
+        public static bool LoadLicenseFromPath(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string path, Action<string> updates, IDictionary<string, string> fileErrors = null)
+            => LoadLicenseFromPath(licenseCache, keysToUpdate, path, updates, fileErrors, null);
 
-            int productId = -1;
-            int.TryParse(nvc.Get("ProductId"), out productId);
-
-            var licenseKey = nvc.Get("Key");
-            int intValue = -1;
-            int.TryParse(nvc.Get("IntValue"), out intValue);
-
-            int doId = -1;
-            int.TryParse(nvc.Get("Id"), out doId);
-
-            if(method == APIMethod.DecrementIntValueToKey)
-            {
-                doId = -1 * Math.Abs(doId);
-            }
-            else
-            {
-                doId = Math.Abs(doId);
-            }
-
-            if (!Program.attemptToRefresh && !string.IsNullOrEmpty(Program.RSAPublicKey))
-            {
-
-                LAResult result = null;
-
-                var key = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 0 };
-
-                var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = 1 };
-
-                if (!Program.licenseCache.TryGetValue(key, out result) && !Program.licenseCache.TryGetValue(keyAlt, out result))
-                {
-                    var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: could not find the license file (to increment/decrement the data object)." });
-                    ReturnResponse(error, context);
-                    return $"Could not find the license file for '{licenseKey}' to continue with the increment or decrement operation.";
-                }
-
-                if(!result.LicenseKey.DataObjects.Any(x=> x.Id == doId))
-                {
-                    var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: could not find the data object in the license file (to increment/decrement the data object)." });
-                    ReturnResponse(error, context);
-                    return $"Could not find the data object with ID {doId} in the license file for '{licenseKey}' to continue with the increment or decrement operation.";
-                }
-
-                var doKey = new DOKey { DOID = doId, Key = licenseKey, ProductId = productId };
-                Program.DOOperations.AddOrUpdate(doKey, doId, (x, y) => y + doId);
-
-                var success = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Success, Message = "" });
-                ReturnResponse(success, context);
-                return $"Updated data object successfully.";
-            }
-            else
-            {
-                // for now, just forward the request.
-                ForwardRequest(stream, newRequest, context);
-            }
-
-
-            // add and store log.
-
-
-            return null;
-        }
-
-        public static bool LoadLicenseFromPath(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string path, Action<string> updates)
+        internal static bool LoadLicenseFromPath(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate,
+            string path, Action<string> updates, IDictionary<string, string> fileErrors, ISet<string> configuredSources)
         {
             try
             {
-                if(System.IO.File.GetAttributes(path).HasFlag(FileAttributes.Directory))
+                if (configuredSources != null)
                 {
-                    var files = Directory.GetFiles(path, "*.skm");
-
-                    foreach (var file in files)
+                    var fullPath = Path.GetFullPath(path);
+                    configuredSources.Add(fullPath.Length > Path.GetPathRoot(fullPath).Length
+                        ? fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : fullPath);
+                }
+                var files = File.GetAttributes(path).HasFlag(FileAttributes.Directory)
+                    ? Directory.GetFiles(path, "*.skm") : new[] { path };
+                bool allLoaded = true;
+                foreach (var file in files)
+                {
+                    if (LoadLicenseFromFile(licenseCache, keysToUpdate, file, out var error))
                     {
-                        string errorMessage;
-                        string result = LoadLicenseFromFile(licenseCache, keysToUpdate, file, out errorMessage) ? "OK" : "Error";
-                        updates($"File '{path}' {result}.");
-                        if(errorMessage != null)
-                        {
-                            updates(errorMessage);
-                        }
+                        fileErrors?.Remove(file);
+                        updates($"File '{file}' OK.");
+                    }
+                    else
+                    {
+                        allLoaded = false;
+                        if (fileErrors != null) fileErrors[file] = error;
+                        updates($"File '{file}' was not loaded. {error}");
                     }
                 }
-                else
-                {
-                    string errorMessage;
-                    string result = LoadLicenseFromFile(licenseCache, keysToUpdate, path, out errorMessage) ? "OK" : "Error";
-                    updates($"File '{path}' {result}.");
-
-                    if (errorMessage != null)
-                    {
-                        updates(errorMessage);
-                    }
-                }
+                return allLoaded;
             }
-            catch(Exception ex) { return false; }
-
-            return true;
+            catch (Exception)
+            {
+                if (fileErrors != null) fileErrors[path] = "The configured path could not be read.";
+                return false;
+            }
         }
 
         public static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate, string pathToFile, out string errorMessage)
         {
+            return LoadLicenseFromFile(licenseCache, keysToUpdate, pathToFile, Program.RSAPublicKey, Program.cacheLength, out errorMessage);
+        }
+
+        internal static bool LoadLicenseFromFile(Dictionary<LAKey, LAResult> licenseCache, ConcurrentDictionary<LAKey, string> keysToUpdate,
+            string pathToFile, string publisherKey, int cacheDays, out string errorMessage)
+        {
+            try
+            {
+                if (!TryReadLicenseFile(File.ReadAllText(pathToFile), Path.GetFileName(pathToFile), publisherKey,
+                    cacheDays, out var key, out var entry, out errorMessage)) return false;
+
+                entry.ActivationFilePath = Path.GetFullPath(pathToFile);
+                if (!licenseCache.TryGetValue(key, out var previous) || previous.SignDate < entry.SignDate)
+                    licenseCache[key] = entry;
+                return true;
+            }
+            catch (Exception)
+            {
+                errorMessage = "The file could not be read as an activation file.";
+                return false;
+            }
+        }
+
+        internal static bool TryReadLicenseFile(string file, string fileName, string publisherKey, int cacheDays,
+            out LAKey key, out LAResult result, out string errorMessage)
+        {
             errorMessage = null;
+            key = default(LAKey);
+            result = null;
 
             try
             {
-                var file = System.IO.File.ReadAllText(pathToFile);
-
                 var response = Newtonsoft.Json.JsonConvert.DeserializeObject<RawResponse>(file);
-
-                LAKey key;
-                LAResult result;
+                string publisherPayload;
 
                 if (!string.IsNullOrEmpty(response.LicenseKey))
                 {
                     // SignMethod = 1
 
                     var licenseBytes = Convert.FromBase64String(response.LicenseKey);
-                    var licenseKey = JsonConvert.DeserializeObject<LicenseKeyPI>(System.Text.UTF8Encoding.UTF8.GetString(licenseBytes)).ToLicenseKey();
+                    publisherPayload = Encoding.UTF8.GetString(licenseBytes);
+                    var licenseKey = JsonConvert.DeserializeObject<LicenseKeyPI>(publisherPayload).ToLicenseKey();
                     licenseKey.RawResponse = response;
 
                     key = new LAKey { Key = licenseKey.Key, ProductId = licenseKey.ProductId, SignMethod = 1 };
@@ -530,7 +604,7 @@ namespace LicenseServer
                 else
                 {
                     // SignMethod = 0
-
+                    publisherPayload = file;
                     var licenseKey = Newtonsoft.Json.JsonConvert.DeserializeObject<LicenseKey>(file);
 
                     key = new LAKey { Key = licenseKey.Key, ProductId = licenseKey.ProductId, SignMethod = 0 };
@@ -544,96 +618,171 @@ namespace LicenseServer
 
                 }
 
-                if (!string.IsNullOrEmpty(Program.RSAPublicKey) && !result.LicenseKey.HasValidSignature(Program.RSAPublicKey, Program.cacheLength).IsValid())
+                if (string.IsNullOrWhiteSpace(key.Key))
                 {
-                    errorMessage = $"The file '{pathToFile}' was not loaded from the cache. The signature check failed.";
+                    errorMessage = "The file does not contain a license key.";
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(publisherKey) && !result.LicenseKey.HasValidSignature(publisherKey, cacheDays).IsValid())
+                {
+                    errorMessage = "The signature check failed or the signed file is too old.";
                     return false; 
                 }
 
-                if (licenseCache.ContainsKey(key))
-                {
-                    if(licenseCache[key].SignDate < result.SignDate)
-                    {
-                        licenseCache[key] = result;
-                        keysToUpdate[key] = result.Response;
-                    }
-                }
-                else
-                {
-                    licenseCache.Add(key, result);
-                    keysToUpdate.TryAdd(key, result.Response);
-                }
+                result.ActivationFileName = fileName;
+                var fields = Newtonsoft.Json.Linq.JObject.Parse(publisherPayload);
+                var machineLimit = fields.GetValue("MaxNoOfMachines", StringComparison.OrdinalIgnoreCase);
+                var devices = fields.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase);
+                result.PublisherVerified = !string.IsNullOrEmpty(publisherKey) && (key.SignMethod == 1 || result.LicenseKey.RawResponse == null);
+                result.SignedMachineLimit = result.PublisherVerified && result.LicenseKey.MaxNoOfMachines >= 0
+                    && machineLimit?.Type == Newtonsoft.Json.Linq.JTokenType.Integer
+                    ? (int?)result.LicenseKey.MaxNoOfMachines : null;
+                result.HasSignedDeviceList = result.PublisherVerified && devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array;
+                result.HasSignedAssignmentFields = result.SignedMachineLimit.HasValue
+                    && (devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array || devices?.Type == Newtonsoft.Json.Linq.JTokenType.Null);
+                if (result.PublisherVerified)
+                    result.ResetRules = CounterResets.ReadRules(result.LicenseKey.DataObjects);
 
             }
-            catch (Exception ex)
+            catch (InvalidDataException ex)
             {
+                errorMessage = ex.Message;
+                return false;
+            }
+            catch (Exception)
+            {
+                errorMessage = "The file could not be read as an activation file.";
                 return false;
             }
 
             return true;
         }
 
-        public static string ForwardRequest(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context)
+        internal static bool SameOrigin(Uri origin, Uri target) =>
+            target.IsAbsoluteUri && target.UserInfo.Length == 0 && origin.Scheme == target.Scheme &&
+            origin.IdnHost == target.IdnHost && origin.Port == target.Port;
+
+        internal static HttpWebRequest CreateUpstreamRequest(Uri origin, Uri target)
         {
+            if (!SameOrigin(origin, target)) throw new InvalidOperationException("The destination must use the configured upstream origin.");
+            var request = WebRequest.CreateHttp(target);
+            request.AllowAutoRedirect = false;
+            return request;
+        }
 
-            Stream reqStream = newRequest.GetRequestStream();
+        public static string ForwardRequest(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context)
+            => ForwardRequest(originalStream, newRequest, context, null);
 
-            reqStream.Write(originalStream, 0, originalStream.Length);
-            reqStream.Close();
+        internal static string ForwardRequest(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context, ActivityEvent activity)
+        {
+            if (activity != null) activity.Source = "forwarded";
 
-            var output = ReadToByteArray(newRequest.GetResponse().GetResponseStream());
+            byte[] output;
+            var origin = newRequest.RequestUri;
+            for (int redirects = 0; ; redirects++)
+            {
+                newRequest.AllowAutoRedirect = false;
+                if (newRequest.Method != "GET" && newRequest.Method != "HEAD")
+                {
+                    using (var requestStream = newRequest.GetRequestStream())
+                        requestStream.Write(originalStream, 0, originalStream.Length);
+                }
+                using (var upstream = (HttpWebResponse)newRequest.GetResponse())
+                {
+                    int status = (int)upstream.StatusCode;
+                    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                    {
+                        using (var body = upstream.GetResponseStream()) output = ReadToByteArray(body);
+                        break;
+                    }
 
+                    var location = upstream.Headers[HttpResponseHeader.Location];
+                    if (redirects >= 10 || string.IsNullOrWhiteSpace(location) ||
+                        !Uri.TryCreate(newRequest.RequestUri, location, out var next) || !SameOrigin(origin, next))
+                    {
+                        context.Response.StatusCode = (int)HttpStatusCode.BadGateway;
+                        var error = ErrorResponse("The upstream returned an unsupported redirect.");
+                        Program.Activity?.TryRecord(activity, KeyLogStates.Error);
+                        ReturnResponse(error, context);
+                        return error;
+                    }
+
+                    var redirected = CreateUpstreamRequest(origin, next);
+                    redirected.Method = (status == 303 && newRequest.Method != "HEAD") ||
+                        ((status == 301 || status == 302) && newRequest.Method == "POST") ? "GET" : newRequest.Method;
+                    if (redirected.Method != "GET") redirected.ContentType = newRequest.ContentType;
+                    redirected.UserAgent = newRequest.UserAgent;
+                    newRequest = redirected;
+                }
+            }
+
+            var response = Encoding.UTF8.GetString(output);
+            if (activity != null)
+            {
+                var state = ActivityLog.ResponseState(response);
+                if (activity.Operation == "Activate" && state == KeyLogStates.Success && !string.IsNullOrEmpty(Program.RSAPublicKey)
+                    && TryReadVerifiedResponse(response, out var identity, out var verified)
+                    && identity.ProductId == activity.License.ProductId && identity.Key == activity.License.Key)
+                    activity.ObserveForwardedActivation(verified);
+                Program.Activity?.TryRecord(activity, state);
+            }
             context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.KeepAlive = false;
             context.Response.ContentType = "application/json";
             context.Response.Close();
 
-            return System.Text.Encoding.Default.GetString(output);
+            return response;
+        }
+
+        private static bool TryReadVerifiedResponse(string response, out LAKey key, out LAResult file)
+        {
+            key = default(LAKey);
+            file = null;
+            try
+            {
+                var payload = Newtonsoft.Json.Linq.JObject.Parse(response).GetValue("LicenseKey", StringComparison.OrdinalIgnoreCase);
+                var signed = payload?.Type == Newtonsoft.Json.Linq.JTokenType.Object ? payload.ToString(Formatting.None) : response;
+                return TryReadLicenseFile(signed, null, Program.RSAPublicKey, Program.cacheLength, out key, out file, out _)
+                    && file.PublisherVerified;
+            }
+            catch (JsonException) { return false; }
+        }
+
+        internal static void ReturnResponse(string response, HttpListenerContext context, ActivityEvent activity)
+        {
+            if (activity != null && !activity.Recorded) Program.Activity?.TryRecord(activity, ActivityLog.ResponseState(response));
+            ReturnResponse(response, context);
         }
 
         public static void ReturnResponse(string response, HttpListenerContext context)
         {
             var output = System.Text.Encoding.UTF8.GetBytes(response);
-            context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.ContentType = "application/json";
             context.Response.KeepAlive = false;
+            context.Response.OutputStream.Write(output, 0, output.Length);
             context.Response.Close();
         }
 
         public static void HTMLResponse(string title, string body, HttpListenerContext context)
         {
-            ReturnResponse($"<html><head><title>{title}</title></head>" +
-                        $"<body>{body}</body></html>", context);
+            ServerPages.WriteHtmlPage(context.Response, title, body);
+            context.Response.Close();
         }
 
         public static APIMethod GetAPIMethod(string path)
         {
-            if(path.ToLower().Replace("//","/").Contains("/api/key/activate"))
-            {
-                return APIMethod.Activate;
-            }
+            var parts = path.Split('?')[0].Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            APIMethod method;
+            if (parts.Length != 3 || !string.Equals(parts[0], "api", StringComparison.OrdinalIgnoreCase)
+                || !Enum.TryParse(parts[2], true, out method) || !Enum.IsDefined(typeof(APIMethod), method)
+                || !string.Equals(method.ToString(), parts[2], StringComparison.OrdinalIgnoreCase))
+                return APIMethod.Unknown;
 
-            if (path.ToLower().Replace("//", "/").Contains("/api/key/getkey"))
-            {
-                return APIMethod.GetKey;
-            }
-
-            if (path.ToLower().Replace("//", "/").Contains("/api/data/incrementintvaluetokey"))
-            {
-                return APIMethod.IncrementIntValueToKey;
-            }
-
-            if (path.ToLower().Replace("//", "/").Contains("/api/data/decrementintvaluetokey"))
-            {
-                return APIMethod.DecrementIntValueToKey;
-            }
-
-            if (path.ToLower().Replace("//", "/").Contains("/api/key/deactivate"))
-            {
-                return APIMethod.Deactivate;
-            }
-
-            return APIMethod.Unknown;
+            var area = "data";
+            if (method == APIMethod.RegisterEvent || method == APIMethod.RegisterEvents) area = "ai";
+            else if (method == APIMethod.Activate || method == APIMethod.Deactivate || method == APIMethod.GetKey) area = "key";
+            return string.Equals(parts[1], area, StringComparison.OrdinalIgnoreCase) ? method : APIMethod.Unknown;
         }
 
         public static byte[] ReadToByteArray(Stream inputStream, int v = 1024)
@@ -681,38 +830,13 @@ namespace LicenseServer
             }
         }
 
-        public static void SaveDOLogToFile()
+        public static string LoadFromLocalCache(Dictionary<LAKey, LAResult> licenseCache, Action<string> updates, string pathToCacheFolder = null)
         {
-            if (!Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(), "usage")))
-            {
-                Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(), "usage"));
-            }
-
-            var keys = Program.DOOperations;
-
-            foreach (var key in keys.Keys)
-            {
-                byte[] previousBlock = new byte[] { 0 };
-
-                int res = 0;
-
-                if (keys.TryRemove(key, out res))
-                {
-                    try
-                    {
-                        previousBlock = File.ReadAllBytes(Path.Combine(Directory.GetCurrentDirectory(), "usage", $"{key.ProductId}.{key.Key}-usage.skm"));
-                    }
-                    catch (Exception ex) { previousBlock = new byte[] { 0 }; }
-
-                    var res2 = DOOperations.AddDataDOOP(new DataObjectOperation { DataObjectId = key.DOID, Increment = res }, previousBlock, Program.RSAPublicKey);
-
-                    File.WriteAllBytes(Path.Combine(Directory.GetCurrentDirectory(), "usage", $"{key.ProductId}.{key.Key}-usage.skm"), res2);
-
-                }
-            }
+            return LoadFromLocalCache(licenseCache, updates, pathToCacheFolder, Program.LocalFiles);
         }
 
-        public static string LoadFromLocalCache(Dictionary<LAKey, LAResult> licenseCache, Action<string> updates, string pathToCacheFolder = null)
+        internal static string LoadFromLocalCache(Dictionary<LAKey, LAResult> licenseCache, Action<string> updates,
+            string pathToCacheFolder, LocalLicenseFiles localFiles)
         {
             string path = "";
 
@@ -737,22 +861,36 @@ namespace LicenseServer
             int filecount = 0;
             foreach (var file in files)
             {
-                var fileContent = File.ReadAllText(file);
-                string[] extractedFileInfo = Path.GetFileName(file).Split('.');
+                var name = Path.GetFileNameWithoutExtension(file);
+                int first = name.IndexOf('.');
+                int last = name.LastIndexOf('.');
+                if (!string.Equals(Path.GetExtension(file), ".skm", StringComparison.OrdinalIgnoreCase)
+                    || first < 1 || last <= first + 1 || !int.TryParse(name.Substring(0, first), out var product)
+                    || !int.TryParse(name.Substring(last + 1), out var format) || (format != 0 && format != 1)) continue;
 
-                LicenseKey license = new LicenseKey();
-                
                 var key = new LAKey
                 {
-                    ProductId = Convert.ToInt32(extractedFileInfo[0]),
-                    Key = extractedFileInfo[1],
-                    SignMethod = Convert.ToInt32(extractedFileInfo[2])
+                    ProductId = product,
+                    Key = name.Substring(first + 1, last - first - 1),
+                    SignMethod = format
                 };
 
                 var result = new LAResult();
+                if (localFiles?.Manages(LocalLicenseFiles.Identity(key)) == true) continue;
+                var fileContent = File.ReadAllText(file);
                 result.Response = fileContent;
 
-                if (key.SignMethod == 0)
+                if (!string.IsNullOrEmpty(Program.RSAPublicKey))
+                {
+                    // A legacy cache entry wraps its signed key in the API response envelope.
+                    if (!TryReadVerifiedResponse(fileContent, out var signedKey, out result) || !signedKey.Equals(key))
+                    {
+                        updates($"The file '{file}' was not loaded from the cache. The signed license could not be verified.");
+                        continue;
+                    }
+                    result.Response = fileContent;
+                }
+                else if (key.SignMethod == 0)
                 {
                     result.LicenseKey = Newtonsoft.Json.JsonConvert.DeserializeObject<KeyInfoResult>(fileContent).LicenseKey;
                     result.SignDate = result.LicenseKey.SignDate;
@@ -764,12 +902,6 @@ namespace LicenseServer
                     result.SignDate = result.LicenseKey.SignDate;
                 }
 
-
-                if (!string.IsNullOrEmpty(Program.RSAPublicKey) && !result.LicenseKey.HasValidSignature(Program.RSAPublicKey, Program.cacheLength).IsValid())
-                {
-                    updates($"The file '{file}' was not loaded from the cache. The signature check failed or the file is too old.");
-                    continue;
-                }
 
                 if (licenseCache.ContainsKey(key))
                 {
@@ -822,15 +954,13 @@ namespace LicenseServer
                         rsa.FromXmlString(extractedConfig.RSAPublicKey);
                     }
 
-                    if (rsa.VerifyData(serializedData.LSC, serializedData.Signature, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1))
-                    {
-                        // ok
-                        return extractedConfig;
-                    }
-                    else
-                    {
+                    if (!rsa.VerifyData(serializedData.LSC, serializedData.Signature, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1))
                         return null;
-                    }
+
+                    if (extractedConfig.LogRetentionDays < 0) return null;
+                    if (extractedConfig.LogRetentionDays == 0) extractedConfig.LogRetentionDays = null;
+
+                    return extractedConfig;
                 }
             }
             catch(Exception ex) { return null; }
@@ -919,6 +1049,9 @@ namespace LicenseServer
         IncrementIntValueToKey = 2,
         DecrementIntValueToKey = 3,
         GetKey = 4,
-        Deactivate = 5
+        Deactivate = 5,
+        AddDataObjectToKey, ListDataObjectsToKey, AddDataObjectToMachineCode, ListDataObjectsToMachineCode,
+        IncrementIntValueToMachineCode, DecrementIntValueToMachineCode,
+        RegisterEvent, RegisterEvents
     }
 }

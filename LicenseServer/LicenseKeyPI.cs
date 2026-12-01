@@ -72,7 +72,7 @@ namespace LicenseServer
 
             List<ActivationData> activationData = new List<ActivationData>();
 
-            foreach (var item in ActivatedMachines)
+            foreach (var item in ActivatedMachines ?? Enumerable.Empty<ActivationDataPIV3>())
             {
                 activationData.Add(new ActivationData() { IP = item.IP, Mid = item.Mid, Time = epoch.AddSeconds(item.Time), FriendlyName = item.FriendlyName, FloatingExpires = epoch.AddSeconds(item.FloatingExpires) });
             }

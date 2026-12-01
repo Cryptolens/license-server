@@ -6,9 +6,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 using System.Net;
 using System.Threading;
@@ -17,6 +16,7 @@ using System.Web;
 using System.Net.Sockets;
 
 using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
 
 using SKM.V3;
 using SKM.V3.Models;
@@ -66,9 +66,22 @@ namespace LicenseServer
         static HttpListener httpListener = new HttpListener();
         public static int port = 8080;
         public static Dictionary<LAKey, LAResult> licenseCache = new Dictionary<LAKey, LAResult>();
+        internal static readonly Dictionary<string, string> LicenseFileErrors = new Dictionary<string, string>();
         public static ConcurrentDictionary<LAKey, string> keysToUpdate = new ConcurrentDictionary<LAKey, string>();
-        public static ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>> activatedMachinesFloating = new ConcurrentDictionary<LAKeyBase, ConcurrentDictionary<string, ActivationData>>();
-        public static ConcurrentDictionary<DOKey, int> DOOperations = new ConcurrentDictionary<DOKey, int>();
+        internal static FloatingLeaseStore FloatingLeases { get; private set; }
+        internal static NodeLockedAssignments NamedAssignments { get; private set; }
+        internal static LocalLicenseFiles LocalFiles { get; private set; }
+        internal static ActivityLog Activity { get; private set; }
+
+        internal static LAResult FindLoadedLicense(LAKeyGeneral identity)
+        {
+            var key = new LAKey { ProductId = identity.ProductId, Key = identity.Key, SignMethod = 1 };
+            licenseCache.TryGetValue(key, out var signed);
+            key.SignMethod = 0;
+            licenseCache.TryGetValue(key, out var legacy);
+            if (signed == null || (legacy != null && legacy.SignDate > signed.SignDate)) return legacy;
+            return signed;
+        }
         public static int cacheLength = 0;
         public static bool attemptToRefresh = true;
         public static bool localFloatingServer = true;
@@ -77,13 +90,14 @@ namespace LicenseServer
         public static string pathToCacheFolder = "";
 
         public static DateTimeOffset? ConfigurationExpires = null;
+        internal static DateTimeOffset? OfflineFeatureEventsUntil { get; private set; }
 
         // A configuration can be generated on https://app.cryptolens.io/extensions/licenseserver
         // More instructions can be found here: https://github.com/Cryptolens/license-server/#floating-licenses-offline
         public static string ConfigurationFromCryptolens = "";
         static void Main(string[] args)
         {
-            if (!Environment.UserInteractive)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT && !Environment.UserInteractive)
             {
                 using (var service = new Service(args))
                 {
@@ -99,34 +113,63 @@ namespace LicenseServer
 
         public static void Initialization(string[] args, bool runAsService = false, Action<string> writeMessage = null, Action<string> writeError = null)
         {
+            LicenseFileErrors.Clear();
+            var activationSources = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             Console.WriteLine($"Cryptolens License Server {versionInfo}\n");
 
-            var envconfigstring = System.Environment.GetEnvironmentVariable("cryptolens_configurationstring");
+            var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
+            var configurationSource = "Server defaults";
+            DateTimeOffset? signedConfigurationExpiry = null;
+            int? logRetentionDays = null;
+            OfflineFeatureEventsUntil = null;
+            LicenseServerConfiguration namedPolicy = null;
+            int signedCacheLength = 0;
 
-            if (!string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || !string.IsNullOrEmpty(envconfigstring) 
-                || arguments != null && arguments.ContainsKey("config"))
+            if (args.LastOrDefault() == "-config-file")
             {
-                LicenseServerConfiguration config = null;
+                FailStartup("Provide the path to the signed configuration after -config-file.");
+                return;
+            }
 
-                if (string.IsNullOrEmpty(ConfigurationFromCryptolens) && !string.IsNullOrEmpty(envconfigstring))
+            var hasConfigFile = arguments.TryGetValue("config-file", out var configPath);
+            var hasConfigArgument = arguments.TryGetValue("config", out var configArgument);
+            var useEnvironmentConfig = !hasConfigFile && string.IsNullOrEmpty(ConfigurationFromCryptolens) &&
+                !string.IsNullOrEmpty(environmentConfig);
+            var requireSignedConfig = hasConfigFile || useEnvironmentConfig;
+            if (requireSignedConfig || !string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || hasConfigArgument)
+            {
+                var configString = ConfigurationFromCryptolens;
+                if (hasConfigFile)
                 {
-                    config = Helpers.ReadConfiguration(envconfigstring, Constants.RSAPubKey);
-                }
-                else if(string.IsNullOrEmpty(ConfigurationFromCryptolens) && args != null)
-                {
-                    var parameters = Helpers.ProcessCommandLineArgs(args, WriteMessage);
-
-                    string configString = "";
-                    if(parameters!= null && parameters.TryGetValue("config", out configString))
+                    configurationSource = "Signed configuration file";
+                    try
                     {
-                        config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
+                        configString = File.ReadAllText(configPath).Trim();
                     }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
+                    {
+                        FailStartup($"Could not read the signed configuration file: {ex.Message}");
+                        return;
+                    }
+                }
+                else if (string.IsNullOrEmpty(configString))
+                {
+                    configString = useEnvironmentConfig ? environmentConfig : configArgument;
+                    configurationSource = useEnvironmentConfig ? "Environment variable (cryptolens_configurationstring)" : "Command line (-config)";
                 }
                 else
                 {
-                    config = Helpers.ReadConfiguration(ConfigurationFromCryptolens, Constants.RSAPubKey);
+                    configurationSource = "Embedded configuration";
+                }
+
+                var config = Helpers.ReadConfiguration(configString, Constants.RSAPubKey);
+                if (requireSignedConfig && config == null)
+                {
+                    var source = hasConfigFile ? "The signed configuration file" : "The configuration in cryptolens_configurationstring";
+                    FailStartup($"{source} is empty, invalid, or has an invalid signature. Supply the Configuration Data from the License Server page.");
+                    return;
                 }
 
                 if (config == null)
@@ -139,9 +182,18 @@ namespace LicenseServer
                     }
 
                     config = Helpers.ReadFromEnvironmentVariables(null);
+                    configurationSource = "Environment variables";
                 }
                 else
                 {
+                    signedConfigurationExpiry = config.ValidUntil;
+                    logRetentionDays = config.LogRetentionDays;
+                    if (config.AllowOfflineFeatureEvents) OfflineFeatureEventsUntil = config.ValidUntil;
+                    signedCacheLength = config.CacheLength;
+                    if (config.AllowLocalNodeLockedActivations)
+                    {
+                        namedPolicy = config;
+                    }
                     if (config.PathToConfigFile == "USE_ENVIRONMENT_VARIABLES")
                     {
                         WriteMessage("Attempting to read environment variables.");
@@ -150,11 +202,17 @@ namespace LicenseServer
                             writeMessage("Attempting to read environment variables.");
                         }
                         config = Helpers.ReadFromEnvironmentVariables(config);
+                        configurationSource += " (environment overrides enabled)";
                     }
                 }
 
                 if (config.ValidUntil < DateTimeOffset.UtcNow)
                 {
+                    if (requireSignedConfig)
+                    {
+                        FailStartup("The signed configuration has expired. Generate new Configuration Data on the License Server page.");
+                        return;
+                    }
                     WriteMessage($"Configuration data is outdated. Please contact the vendor to receive a new version of the license server.");
                     if (runAsService)
                     {
@@ -204,7 +262,7 @@ namespace LicenseServer
                 {
                     foreach (var file in config.ActivationFiles)
                     {
-                        string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                        string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors, activationSources) ? "Processed" : "Error";
                         WriteMessage($"Path '{file}' {result}");
                         if (runAsService)
                         {
@@ -215,7 +273,7 @@ namespace LicenseServer
 
                 ConfigurationExpires = config.ValidUntil;
 
-                if (!string.IsNullOrWhiteSpace(config.PathToConfigFile))
+                if (!string.IsNullOrWhiteSpace(config.PathToConfigFile) && config.PathToConfigFile != "USE_ENVIRONMENT_VARIABLES")
                 {
                     try 
                     {
@@ -224,6 +282,7 @@ namespace LicenseServer
                         if (configData.Port != 0)
                         {
                             port = configData.Port;
+                            configurationSource += " (port from settings file)";
                             WriteMessage($"Port changed to {port}.");
                             if (runAsService)
                             {
@@ -233,9 +292,9 @@ namespace LicenseServer
 
                         if(configData.ActivationFiles != null)
                         {
-                            foreach (var file in config.ActivationFiles)
+                            foreach (var file in configData.ActivationFiles)
                             {
-                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors, activationSources) ? "Processed" : "Error";
                                 WriteMessage($"Path '{file}' {result}");
                                 if (runAsService)
                                 {
@@ -264,6 +323,7 @@ namespace LicenseServer
 
                     if (config != null)
                     {
+                        configurationSource = "Local settings file (config.json)";
                         cacheLength = config.CacheLength;
                         WriteMessage($"Cache length set to {cacheLength}");
                         port = config.Port;
@@ -276,13 +336,14 @@ namespace LicenseServer
 
                         foreach (var file in config.ActivationFiles)
                         {
-                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage) ? "Processed" : "Error";
+                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, file, WriteMessage, LicenseFileErrors, activationSources) ? "Processed" : "Error";
                             WriteMessage($"Path '{file}' {result}");
                         }
                     }
                 }
                 catch (Exception ex3)
                 {
+                    configurationSource = "Command line";
                     if (args.Length == 4)
                     {
                         port = Convert.ToInt32(args[0]);
@@ -293,7 +354,7 @@ namespace LicenseServer
 
                         foreach (var path in paths)
                         {
-                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage) ? "Processed" : "Error";
+                            string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage, LicenseFileErrors, activationSources) ? "Processed" : "Error";
                             WriteMessage($"Path '{path}' {result}");
                         }
                     }
@@ -314,6 +375,7 @@ namespace LicenseServer
                     }
                     else
                     {
+                        configurationSource = args.Length == 4 ? "Command line and interactive settings" : "Interactive settings";
                         Console.WriteLine("\nPlease enter the port on which the server will run (default is 8080):");
 
                         try
@@ -375,12 +437,51 @@ namespace LicenseServer
 
                             foreach (var path in paths)
                             {
-                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage) ? "Processed" : "Error";
+                                string result = Helpers.LoadLicenseFromPath(licenseCache, keysToUpdate, path, WriteMessage, LicenseFileErrors, activationSources) ? "Processed" : "Error";
                                 WriteMessage($"Path '{path}' {result}");
                             }
                         }
 
                     }
+                }
+            }
+
+            var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
+                ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
+            var enableFileManagement = signedConfigurationExpiry.HasValue && cacheLength > 0
+                && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LICENSE_SERVER_ADMIN_PASSWORD"));
+            var databasePath = Path.Combine(dataDirectory, "license-service.sqlite");
+            var needsLicenseStore = localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
+                || enableFileManagement || File.Exists(databasePath);
+            Activity = new ActivityLog(databasePath);
+            try
+            {
+                ServerDatabase.PreparePath(dataDirectory);
+                Activity.Initialize();
+            }
+            catch (Exception ex) when (ex is SqliteException || ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Activity.ReportFailure();
+            }
+
+            if (needsLicenseStore)
+            {
+                try
+                {
+                    if (localFloatingServer || namedPolicy != null) FloatingLeases = new FloatingLeaseStore(databasePath, Activity);
+                    if (namedPolicy != null)
+                    {
+                        namedPolicy.CacheLength = Math.Min(signedCacheLength, cacheLength);
+                        NamedAssignments = new NodeLockedAssignments(databasePath, namedPolicy, licenseCache.Values, LicenseFileErrors, Activity);
+                        WriteMessage("Offline named-user and device assignments enabled.");
+                    }
+                    LocalFiles = new LocalLicenseFiles(databasePath, licenseCache, NamedAssignments, RSAPublicKey,
+                        Math.Min(cacheLength, signedCacheLength), signedConfigurationExpiry, Activity, activationSources);
+                }
+                catch (Exception ex)
+                {
+                    FailStartup($"Could not open the license server database: {ex.GetBaseException().Message}");
+                    return;
                 }
             }
 
@@ -399,6 +500,11 @@ namespace LicenseServer
             }
             catch (Exception ex)
             {
+                if (requireSignedConfig)
+                {
+                    FailStartup($"Could not listen on port {port}: {ex.Message}");
+                    return;
+                }
                 WriteMessage($"Error: Please make sure that the license server runs as an administrator " +
                     $"and that there is no other application that is listening to port {port}.\n\n" +
                     $"Detailed error shown below: {ex.StackTrace.ToString()}");
@@ -438,6 +544,23 @@ namespace LicenseServer
             if (cacheLength > 0)
             {
                 WriteMessage(Helpers.LoadFromLocalCache(licenseCache, WriteMessage, pathToCacheFolder));
+                try
+                {
+                    var cached = licenseCache.Values.Where(f => f.ActivationFileName == null && f.PublisherVerified)
+                        .GroupBy(f => new LAKeyGeneral { ProductId = f.LicenseKey.ProductId, Key = f.LicenseKey.Key })
+                        .Select(group => group.OrderByDescending(f => f.SignDate).First()).ToList();
+                    if (cached.Count > 0)
+                    {
+                        using (var connection = Activity.Open())
+                        using (var transaction = connection.BeginTransaction(deferred: false))
+                        {
+                            foreach (var file in cached)
+                                UsageCounters.Seed(transaction, new LAKeyGeneral { ProductId = file.LicenseKey.ProductId, Key = file.LicenseKey.Key }, file);
+                            transaction.Commit();
+                        }
+                    }
+                }
+                catch (SqliteException) { Activity.ReportFailure(); }
 
                 var tm = new System.Timers.Timer(3000);
                 tm.Elapsed += Tm_Elapsed;
@@ -445,24 +568,21 @@ namespace LicenseServer
                 tm.Enabled = true;
             }
 
-            if (!attemptToRefresh)
-            {
-                var tm = new System.Timers.Timer(10000);
-                tm.Elapsed += DOSaver;
-                tm.AutoReset = true;
-                tm.Enabled = true;
-            }
-
-            if(localFloatingServer)
-            {
-                var tm = new System.Timers.Timer(10000);
-                tm.Elapsed += FloatingMachineCleaner;
-                tm.AutoReset = true;
-                tm.Enabled = true;
-            }
-
-            Thread responseThread = new Thread(ResponseThread);
+            Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry, logRetentionDays));
             responseThread.Start(); // start the response thread
+
+            void FailStartup(string message)
+            {
+                Console.Error.WriteLine(message);
+                Environment.ExitCode = 1;
+
+                if (runAsService)
+                {
+                    writeError?.Invoke(message);
+                    // OnStart must fail for the Windows Service Control Manager to report a stopped service.
+                    throw new InvalidOperationException(message);
+                }
+            }
         }
 
         private static void Tm_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
@@ -470,167 +590,122 @@ namespace LicenseServer
             Helpers.UpdateLocalCache(keysToUpdate, pathToCacheFolder);
         }
 
-        private static void DOSaver(object sender, System.Timers.ElapsedEventArgs e)
+        internal static void ServeApiRequest(HttpListenerContext context, Uri upstream, ref ActivityEvent activity)
         {
-            Helpers.SaveDOLogToFile();
-        }
-
-        private static void FloatingMachineCleaner(object sender, System.Timers.ElapsedEventArgs e)
-        {
-            foreach (var key in activatedMachinesFloating.Keys)
+            var request = context.Request;
+            WriteMessage(request.Url.AbsolutePath);
+            var method = Helpers.GetAPIMethod(request.Url.AbsolutePath);
+            var body = Helpers.ReadToByteArray(request.InputStream);
+            var featureRequest = method == APIMethod.RegisterEvent || method == APIMethod.RegisterEvents;
+            NameValueCollection form = null;
+            if (featureRequest)
             {
-                var expiredMachines = activatedMachinesFloating[key].Where(x => x.Value.FloatingExpires < DateTime.UtcNow).Select(x => x.Value.Mid); 
-                
-                foreach (var machine in expiredMachines)
-                {
-                    ActivationData actData = null;
-                    activatedMachinesFloating[key].TryRemove(machine, out actData);
-                }
+                form = FeatureEvents.ReadFields(body, request.ContentType);
+                activity = ActivityEvent.Request(method, form ?? new NameValueCollection());
+            }
+            else if (method != APIMethod.Unknown)
+            {
+                form = HttpUtility.ParseQueryString(System.Text.Encoding.UTF8.GetString(body));
+                activity = ActivityEvent.Request(method, form);
+            }
+
+            if (request.HttpMethod == "GET")
+            {
+                Helpers.ReturnResponse(Helpers.ErrorResponse("GET requests are not supported in this version of the license server."), context, activity);
+                return;
+            }
+
+            if (featureRequest && !attemptToRefresh)
+            {
+                var response = request.HttpMethod == "POST"
+                    ? FeatureEvents.Register(Activity, activity, form, method == APIMethod.RegisterEvents, OfflineFeatureEventsUntil)
+                    : Helpers.ErrorResponse("Submit feature events using POST.");
+                Helpers.ReturnResponse(response, context, activity);
+                return;
+            }
+
+            var target = new UriBuilder(upstream) { Path = request.Url.AbsolutePath,
+                Query = request.Url.GetComponents(UriComponents.Query, UriFormat.UriEscaped) };
+            var destination = Helpers.CreateUpstreamRequest(upstream, target.Uri);
+            destination.ContentType = request.ContentType;
+            destination.Method = request.HttpMethod;
+            destination.UserAgent = request.UserAgent;
+
+            if (method == APIMethod.GetKey || method == APIMethod.Activate)
+            {
+                var message = Helpers.ProcessActivateRequest(body, licenseCache, cacheLength, destination, context,
+                    keysToUpdate, attemptToRefresh, localFloatingServer, FloatingLeases, method, activity);
+                if (message != null) WriteMessage(message);
+            }
+            else if (method == APIMethod.Deactivate && (localFloatingServer || NamedAssignments != null))
+            {
+                var message = Helpers.ProcessDeactivateRequest(body, destination, context, method, FloatingLeases, activity);
+                if (message != null) WriteMessage(message);
+            }
+            else if (activity?.IsCounterRequest == true && !attemptToRefresh)
+            {
+                var response = UsageCounters.Execute(Activity, activity, form, activity.File, NamedAssignments,
+                    LocalFiles, cacheLength, ConfigurationExpires);
+                Helpers.ReturnResponse(response, context, activity);
+            }
+            else
+            {
+                Helpers.ForwardRequest(body, destination, context, activity);
             }
         }
 
-        static void ResponseThread()
+        static void ResponseThread(string configurationSource, DateTimeOffset? signedConfigurationExpiry, int? logRetentionDays)
         {
             while (true)
             {
                 HttpListenerContext context = httpListener.GetContext(); // get a context
+                ActivityEvent activity = null;
+                bool exporting = false;
                 try
                 {
-                    if (context.Request.Url.OriginalString.Contains("/api/"))
+                    if (context.Request.Url.AbsolutePath == ServerPages.ExportPath || context.Request.Url.AbsolutePath == ServerPages.FeatureExportPath)
                     {
-                        WriteMessage(context.Request.Url.ToString());
-
-                        // adapted from https://stackoverflow.com/a/700307/1275924
-                        var original = context.Request;
-                        var pathAndQuery = new Uri(context.Request.Url.OriginalString).PathAndQuery;
-                        HttpWebRequest newRequest = (HttpWebRequest)WebRequest.Create("https://api.cryptolens.io" + pathAndQuery);
-
-                        newRequest.ContentType = original.ContentType;
-                        newRequest.Method = original.HttpMethod;
-                        newRequest.UserAgent = original.UserAgent;
-
-                        byte[] originalStream = Helpers.ReadToByteArray(original.InputStream, 1024);
-
-                        if (original.HttpMethod == "GET")
-                        {
-                            WriteMessage("GET requests are not supported. Error.");
-
-                            Helpers.ReturnResponse(Newtonsoft.Json.JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "GET requests are not supported in this version of the license server." }), context);
-                        }
-                        else
-                        {
-                            // for POST
-
-                            APIMethod method = Helpers.GetAPIMethod(pathAndQuery);
-
-                            if (method == APIMethod.Activate || method == APIMethod.GetKey) 
-                            {
-                                var activateResponse = Helpers.ProcessActivateRequest(originalStream, licenseCache, cacheLength, newRequest, context, keysToUpdate, attemptToRefresh, localFloatingServer, activatedMachinesFloating, method);
-
-                                if (activateResponse != null)
-                                {
-                                    WriteMessage(activateResponse);
-                                }
-                            }
-                            else if(method == APIMethod.Deactivate && localFloatingServer)
-                            {
-                                WriteMessage(Helpers.ProcessDeactivateRequest(originalStream, newRequest, context, method, activatedMachinesFloating));
-                            }
-                            else if(method == APIMethod.IncrementIntValueToKey ||
-                                    method == APIMethod.DecrementIntValueToKey)
-                            {
-                                var incrementDecrementResponse = Helpers.ProcessIncrementDecrementValueRequest(originalStream, newRequest, context, Helpers.GetAPIMethod(pathAndQuery));
-
-                                if (incrementDecrementResponse != null)
-                                {
-                                    WriteMessage(incrementDecrementResponse);
-                                }
-                            }
-                            else
-                            {
-                                Stream reqStream = newRequest.GetRequestStream();
-
-                                reqStream.Write(originalStream, 0, originalStream.Length);
-                                reqStream.Close();
-
-                                var output = Helpers.ReadToByteArray(newRequest.GetResponse().GetResponseStream());
-
-                                context.Response.OutputStream.Write(output, 0, output.Length);
-                                context.Response.KeepAlive = false;
-                                context.Response.Close();
-                            }
-
-                        }
+                        exporting = ServerPages.BeginActivityExport(context, Activity);
                     }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/stats"))
+                    else if (context.Request.Url.AbsolutePath == ServerPages.AssignmentPath)
                     {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-                        Helpers.HTMLResponse("Stats", $"<table border=1><tr><th>Property</th><th>Value</th></tr>" +
-                            $"<tr><td>Licenses in cache</td><td>{licenseCache.Keys.Count}</td></tr>" +
-                            $"<tr><td>Number of licenses (floating offline)</td><td>{activatedMachinesFloating.Keys.Count}</td></tr>" +
-                            $"<tr><td>Number of machines (floating offline)</td><td>{totalFloatingMachines}</td></tr></table>", context);
+                        ServerPages.ManageAssignment(context, NamedAssignments);
+                    }
+                    else if (context.Request.Url.AbsolutePath == ServerPages.ImportPath || context.Request.Url.AbsolutePath == ServerPages.RemovePath)
+                    {
+                        ServerPages.ManageLicenseFile(context, LocalFiles);
+                    }
+                    else if (context.Request.Url.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ServeApiRequest(context, new Uri("https://api.cryptolens.io"), ref activity);
+                    }
+                    else if (!ServerPages.TryServeAsset(context))
+                    {
+                        ServerPages.Serve(context, configurationSource, signedConfigurationExpiry, logRetentionDays);
                         WriteMessage("Web dashboard served successfully.");
                     }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/licenses"))
+                }
+                catch (SqliteException ex)
+                {
+                    Activity?.ReportFailure();
+                    if (activity != null && !activity.Recorded)
                     {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-
-                        var sb = new StringBuilder();
-                        sb.Append("<p>The following licenses are cached by the license server.</p>");
-                        sb.Append("<table border=1 style='border-style:groove;'><tr><th>License</th><th>Operations</th></tr>");
-                        foreach (var license in licenseCache)
-                        {
-                            sb.Append($"<tr><td>{license.Key.Key}</td><td></td></tr>");
-                        }
-                        sb.Append("</table>");
-                        
-                        Helpers.HTMLResponse("Stats", sb.ToString(), context);
-                        WriteMessage("Web dashboard served successfully.");
+                        activity.After = activity.Before;
+                        activity.LeaseExpiry = null;
+                        activity.ReleasedOverdraft = null;
+                        activity.EventName = null;
+                        Activity?.TryRecord(activity, KeyLogStates.Error);
                     }
-                    else if (context.Request.Url.LocalPath.ToLower().StartsWith("/report/floatingusage"))
+                    WriteMessage($"License database error: {ex.Message}");
+                    const string message = "The license database is unavailable. Retry the request.";
+                    context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                    if (context.Request.Url.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
                     {
-                        var totalFloatingMachines = activatedMachinesFloating.Values.Sum(x => x.Count);
-
-                        string product = context.Request.QueryString.Get("productId");
-                        string key = context.Request.QueryString.Get("license");
-
-                        int productId = -1;
-                        int.TryParse(product, out productId);
-
-                        int maxNoOfMachines = 0;
-
-                        LAResult res = null;
-
-                        if(!licenseCache.TryGetValue(new LAKey() { Key = key, ProductId = productId, SignMethod = 1 }, out res))
-                        {
-                            licenseCache.TryGetValue(new LAKey() { Key = key, ProductId = productId, SignMethod = 0 }, out res);
-                        }
-
-                        if(res != null)
-                        {
-                            maxNoOfMachines = res.LicenseKey.MaxNoOfMachines;
-                        }
-                        
-                        var sb = new StringBuilder();
-                        sb.Append("<p>The following licenses are cached by the license server.</p>");
-
-                        sb.Append(AnalyticsMethods.SummaryAuditFloating(productId, key, "", maxNoOfMachines));
-                       
-
-                        Helpers.HTMLResponse("Stats", sb.ToString(), context);
-                        WriteMessage("Web dashboard served successfully.");
+                        Helpers.ReturnResponse(Newtonsoft.Json.JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = message }), context);
                     }
                     else
                     {
-                        byte[] responseArray = Encoding.UTF8.GetBytes($"<html><head><title>Cryptolens License Server {versionInfo} -- port {port}</title></head>" +
-                        $"<body><p>Welcome to the <strong>Cryptolens License Server {versionInfo}</strong> -- port {port}! If you see this message, it means " +
-                        "everything is working properly.</em></p><p>" +
-                        "If you can find its documentation <a href='https://github.com/cryptolens/license-server'>here</a>." +
-                        "</p></body></html>");
-                        context.Response.OutputStream.Write(responseArray, 0, responseArray.Length); 
-                        context.Response.KeepAlive = false; 
-                        context.Response.Close();
-                        WriteMessage("Web dashboard served successfully.");
+                        ServerPages.WriteHtmlPage(context.Response, "Statistics", "<p>" + message + "</p>");
                     }
                 }
                 catch(Exception ex)
@@ -639,7 +714,8 @@ namespace LicenseServer
                 }
                 finally
                 {
-                    context.Response.Close();
+                    if (activity != null && !activity.Recorded) Activity?.TryRecord(activity, KeyLogStates.Unknown);
+                    if (!exporting) context.Response.Close();
                 }
             }
         }

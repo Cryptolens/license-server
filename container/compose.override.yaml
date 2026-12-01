@@ -1,0 +1,7 @@
+# Compose loads this file in a source checkout. The offline bundle ships compose.yaml alone.
+services:
+  license-server:
+    image: license-server:local
+    build: ..
+    pull_policy: build
+    platform: !reset null
