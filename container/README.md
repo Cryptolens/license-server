@@ -1,6 +1,6 @@
 # Run the license server with Docker
 
-From a source checkout, Docker Compose builds the image and starts the server. The `.tar.gz` is for customers who need to take a prebuilt image to another machine, including an offline site.
+Use Docker Compose to build the server locally and test your application's licensing integration. For an air-gapped deployment, you can [package the image on a connected build machine](#packaging-an-offline-bundle) and test the same archive you plan to distribute.
 
 | Host | What to use |
 | --- | --- |
@@ -9,11 +9,11 @@ From a source checkout, Docker Compose builds the image and starts the server. T
 | Linux, x86-64 or Arm64 | Docker Engine with the Compose plugin. [Linux setup](https://docs.docker.com/compose/install/linux/) |
 | Windows Server | Use the standalone [Windows service](https://github.com/Cryptolens/license-server#running-the-license-server-as-a-service), or run the container in a Linux VM. |
 
-## 1. Get the server
+## 1. Prepare the image
 
-**If you have the source checkout**, open a terminal in its `container/` directory and continue to step 2.
+**For a source build**, open a terminal in the repository's `container/` directory and continue to step 2. Compose builds the image when you start the server.
 
-**If you received the offline bundle**, look for `license-server-2.13-container.3-linux-amd64.tar.gz` and its `.asc` and `.sha256` files. Your software vendor supplies them. The local preview is under `artifacts/test-only/` in the repository. Verify the bundle, extract it into a dedicated installation folder, and open a terminal there. Load the enclosed Docker image once per version. [Verification and extraction commands](#verify-an-offline-bundle)
+**To test a packaged build**, verify its signature and checksum, then extract it into a fresh directory outside the source checkout. Run the following command from the extracted directory to load the image. [Verification and extraction commands](#verify-an-offline-bundle)
 
 ```sh
 docker image load --input image.tar
@@ -23,9 +23,9 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 ## 2. Set the configuration
 
-Select **Generate Configuration** on the License Server page and copy **Configuration Data**. Set the deployment secret `cryptolens_configurationstring` to that value. The default port and activation folder work as generated. If the site uses offline licenses, put the vendor-supplied `.skm` files in `site/licenses/` beside `compose.yaml` before starting. [License Server page](https://app.cryptolens.io/extensions/LicenseServer)
+Select **Generate Configuration** on the License Server page and copy **Configuration Data**. Set the deployment secret `cryptolens_configurationstring` to that value. The default port and activation folder work as generated. To test offline licensing, put the signed `.skm` files for the site in `site/licenses/` beside `compose.yaml` before starting. [License Server page](https://app.cryptolens.io/extensions/LicenseServer)
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. They can also manage seats if the publisher enabled local node-locked assignments. The existing data volume stores uploads and assignments. Continue managing files placed in `site/licenses/` from that folder.
+Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. To let administrators manage seats, enable local node-locked assignments in the signed configuration. The existing data volume stores uploads and assignments. Continue managing files placed in `site/licenses/` from that folder.
 
 <details>
 <summary>Paste the configuration in a terminal</summary>
@@ -57,7 +57,7 @@ Open `http://localhost:8080` on the host to check the server. Point clients to `
 
 ## Verify an offline bundle
 
-Before extracting the archive, verify its signature with the publisher's public keyring obtained through a trusted channel. This example uses a keyring saved locally as `release-keys.gpg`. For a local test, use the preview's `test-release-keys.gpg` in its place.
+Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.13-container.3`. Substitute the filename of the archive you built.
 
 ```sh
 gpgv --keyring ./release-keys.gpg license-server-2.13-container.3-linux-amd64.tar.gz.asc license-server-2.13-container.3-linux-amd64.tar.gz
@@ -86,3 +86,13 @@ cd license-server
 - **Offline floating licenses.** Enable **Offline Mode** and **Enable Local Floating License Server** with a positive cache length. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
 - **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, assigned seats, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
 - **First upgrade from in-memory floating seats.** Stop the old server and allow its outstanding floating leases to expire before issuing seats from the upgraded server. The old server has no persisted leases to import.
+
+## Packaging an offline bundle
+
+On a connected Linux build machine with Docker Compose, Buildx, Syft and GnuPG installed, set `SIGNING_KEY_FINGERPRINT` to the full fingerprint of your OpenPGP signing key. From the repository root, run the packaging script.
+
+```sh
+bash container/package.sh "$SIGNING_KEY_FINGERPRINT"
+```
+
+The script writes a versioned directory under `artifacts/` containing the Linux x86-64 archive, its detached signature and its SHA-256 checksum. The archive includes the image, Compose file and SPDX software inventory. For a test build, use a test signing key and pass `artifacts/test-only` as the second argument to choose a separate output directory.
