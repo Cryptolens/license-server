@@ -122,6 +122,7 @@ namespace LicenseServer
             var arguments = Helpers.ProcessCommandLineArgs(args, WriteMessage);
             var configurationSource = "Server defaults";
             DateTimeOffset? signedConfigurationExpiry = null;
+            int? logRetentionDays = null;
             OfflineFeatureEventsUntil = null;
             LicenseServerConfiguration namedPolicy = null;
             int signedCacheLength = 0;
@@ -186,6 +187,7 @@ namespace LicenseServer
                 else
                 {
                     signedConfigurationExpiry = config.ValidUntil;
+                    logRetentionDays = config.LogRetentionDays;
                     if (config.AllowOfflineFeatureEvents) OfflineFeatureEventsUntil = config.ValidUntil;
                     signedCacheLength = config.CacheLength;
                     if (config.AllowLocalNodeLockedActivations)
@@ -566,7 +568,7 @@ namespace LicenseServer
                 tm.Enabled = true;
             }
 
-            Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry));
+            Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry, logRetentionDays));
             responseThread.Start(); // start the response thread
 
             void FailStartup(string message)
@@ -652,7 +654,7 @@ namespace LicenseServer
             }
         }
 
-        static void ResponseThread(string configurationSource, DateTimeOffset? signedConfigurationExpiry)
+        static void ResponseThread(string configurationSource, DateTimeOffset? signedConfigurationExpiry, int? logRetentionDays)
         {
             while (true)
             {
@@ -679,7 +681,7 @@ namespace LicenseServer
                     }
                     else if (!ServerPages.TryServeAsset(context))
                     {
-                        ServerPages.Serve(context, configurationSource, signedConfigurationExpiry);
+                        ServerPages.Serve(context, configurationSource, signedConfigurationExpiry, logRetentionDays);
                         WriteMessage("Web dashboard served successfully.");
                     }
                 }

@@ -476,31 +476,65 @@ namespace LicenseServer.Tests
             Assert.Equal(2, Verified(reduced.SignedResponse(key, true, null, floating))["ActivatedMachines"].Count());
         }
 
+        private LicenseServerConfiguration ReadSignedConfiguration(byte[] data)
+        {
+            var envelope = new SerializedLSC { LSC = data, Signature = publisher.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1) };
+            return Helpers.ReadConfiguration(Convert.ToBase64String(MessagePack.MessagePackSerializer.Serialize(envelope)), policy.RSAPublicKey);
+        }
+
+        [Theory]
+        [InlineData(null, "No limit")]
+        [InlineData(0, "No limit")]
+        [InlineData(1, "1 day")]
+        [InlineData(30, "30 days")]
+        public void OverviewShowsTheRetentionInTheSignedConfiguration(int? days, string expected)
+        {
+            policy.LogRetentionDays = days;
+            var config = ReadSignedConfiguration(MessagePack.MessagePackSerializer.Serialize(policy));
+            Assert.Equal(days > 0 ? days : null, config.LogRetentionDays);
+
+            var overview = ServerPages.Overview("Signed configuration", config.ValidUntil, 0, logRetentionDays: config.LogRetentionDays);
+            var label = Assert.Single(overview.Descendants("dt"), node => node.Value == "Log Retention");
+            Assert.Equal(expected, label.Parent.Element("dd").Value);
+        }
+
+        [Fact]
+        public void SignedConfigurationRejectsNegativeRetention()
+        {
+            policy.LogRetentionDays = -1;
+            Assert.Null(ReadSignedConfiguration(MessagePack.MessagePackSerializer.Serialize(policy)));
+        }
+
         [Fact]
         public void SignedConfigurationPreservesNewSettingsAndDefaultsMissingFieldsToOff()
         {
             Assert.False(policy.AllowOfflineFeatureEvents);
             policy.AllowOfflineFeatureEvents = true;
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
-            LicenseServerConfiguration Read(byte[] data)
-            {
-                var envelope = new SerializedLSC { LSC = data, Signature = publisher.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1) };
-                return Helpers.ReadConfiguration(Convert.ToBase64String(MessagePack.MessagePackSerializer.Serialize(envelope)), policy.RSAPublicKey);
-            }
-            Assert.True(Read(current).AllowLocalNodeLockedActivations);
-            Assert.True(Read(current).AllowOfflineFeatureEvents);
-            Assert.Equal(0x9e, current[0]);
-            // Previous configurations ended at index 12. All three trailing fields in this fixture use one byte.
-            var previous = current.Take(current.Length - 1).ToArray();
-            previous[0] = 0x9d;
-            Assert.False(Read(previous).AllowOfflineFeatureEvents);
-            Assert.True(Read(previous).AllowLocalNodeLockedActivations);
+            Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
+            Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
+            Assert.Equal(0x9f, current[0]);
 
-            var old = current.Take(current.Length - 3).ToArray();
-            old[0] = 0x9b;
-            Assert.False(Read(old).AllowOfflineFeatureEvents);
-            Assert.False(Read(old).AllowLocalNodeLockedActivations);
-            Assert.Null(Read(old).ReassignmentCooldownDays);
+            // The trailing fields in this fixture each occupy a single byte.
+            LicenseServerConfiguration ReadEarlierContract(int fieldCount)
+            {
+                var earlier = current.Take(current.Length - (15 - fieldCount)).ToArray();
+                earlier[0] = (byte)(0x90 + fieldCount);
+                return ReadSignedConfiguration(earlier);
+            }
+
+            var beforeRetention = ReadEarlierContract(14);
+            Assert.Null(beforeRetention.LogRetentionDays);
+            Assert.True(beforeRetention.AllowOfflineFeatureEvents);
+
+            var beforeFeatureEvents = ReadEarlierContract(13);
+            Assert.False(beforeFeatureEvents.AllowOfflineFeatureEvents);
+            Assert.True(beforeFeatureEvents.AllowLocalNodeLockedActivations);
+
+            var original = ReadEarlierContract(11);
+            Assert.False(original.AllowOfflineFeatureEvents);
+            Assert.False(original.AllowLocalNodeLockedActivations);
+            Assert.Null(original.ReassignmentCooldownDays);
         }
 
         [Theory]

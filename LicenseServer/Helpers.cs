@@ -954,15 +954,13 @@ namespace LicenseServer
                         rsa.FromXmlString(extractedConfig.RSAPublicKey);
                     }
 
-                    if (rsa.VerifyData(serializedData.LSC, serializedData.Signature, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1))
-                    {
-                        // ok
-                        return extractedConfig;
-                    }
-                    else
-                    {
+                    if (!rsa.VerifyData(serializedData.LSC, serializedData.Signature, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1))
                         return null;
-                    }
+
+                    if (extractedConfig.LogRetentionDays < 0) return null;
+                    if (extractedConfig.LogRetentionDays == 0) extractedConfig.LogRetentionDays = null;
+
+                    return extractedConfig;
                 }
             }
             catch(Exception ex) { return null; }

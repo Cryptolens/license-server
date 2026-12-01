@@ -52,7 +52,7 @@ namespace LicenseServer
             }
         }
 
-        public static void Serve(HttpListenerContext context, string configurationSource, DateTimeOffset? signedExpiry)
+        public static void Serve(HttpListenerContext context, string configurationSource, DateTimeOffset? signedExpiry, int? logRetentionDays = null)
         {
             var response = context.Response;
             var path = context.Request.Url.LocalPath;
@@ -102,12 +102,12 @@ namespace LicenseServer
             {
                 var floating = Program.localFloatingServer ? Program.FloatingLeases.ActiveByExpiry(Program.licenseCache.Keys) : null;
                 WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry, Program.LicenseFileErrors.Count,
-                    Program.NamedAssignments, floating));
+                    Program.NamedAssignments, floating, logRetentionDays));
             }
         }
 
         internal static XElement Overview(string configurationSource, DateTimeOffset? signedExpiry, int licenseFileErrorCount,
-            NodeLockedAssignments named = null, IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> floating = null)
+            NodeLockedAssignments named = null, IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> floating = null, int? logRetentionDays = null)
         {
             var cacheLength = "Disabled";
             if (Program.cacheLength > 0)
@@ -115,13 +115,18 @@ namespace LicenseServer
                 cacheLength = Program.cacheLength == 1 ? "1 day" : Program.cacheLength + " days";
             }
 
+            var retention = "No limit";
+            if (logRetentionDays > 0)
+                retention = logRetentionDays == 1 ? "1 day" : logRetentionDays.Value.ToString(CultureInfo.InvariantCulture) + " days";
+
             var settings = new XElement("dl", new XAttribute("class", "settings"),
                 Field("Configuration Source", configurationSource),
                 Field("Offline Mode", Program.attemptToRefresh ? "Disabled" : "Enabled"),
                 Field("Offline Feature Events", !Program.attemptToRefresh && Program.OfflineFeatureEventsUntil > DateTimeOffset.UtcNow ? "Enabled" : "Disabled"),
                 Field("Local Floating Licensing", floating == null ? "Disabled" : "Enabled"),
                 Field("Local Node-Locked Assignments", named == null ? "Disabled" : "Enabled"),
-                Field("Cache Length", cacheLength));
+                Field("Cache Length", cacheLength),
+                Field("Log Retention", retention));
 
             if (signedExpiry.HasValue)
             {

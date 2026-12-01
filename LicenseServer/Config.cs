@@ -56,6 +56,8 @@ namespace LicenseServer
         public int? ReassignmentCooldownDays { get; set; }
         [Key(13)]
         public bool AllowOfflineFeatureEvents { get; set; }
+        [Key(14)]
+        public int? LogRetentionDays { get; set; }
 
     }
 
