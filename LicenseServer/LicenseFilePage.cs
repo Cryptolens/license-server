@@ -19,7 +19,11 @@ namespace LicenseServer
             new XAttribute("id", featureEvents ? "feature-events-export" : "activity-export"), new XAttribute("class", "license-form"),
             new XAttribute("method", "post"), new XAttribute("action", featureEvents ? FeatureExportPath : ExportPath),
             new XElement("p", featureEvents ? "Download feature events submitted by applications." : "Download activity and seat counts recorded by this license server."),
-            AdminPasswordField(), ActionFooter("Download CSV")));
+            new XElement("label", "File format",
+                new XElement("select", new XAttribute("name", "format"),
+                    new XElement("option", new XAttribute("value", "bson"), "BSON"),
+                    new XElement("option", new XAttribute("value", "csv"), "CSV"))),
+            AdminPasswordField(), ActionFooter("Download")));
 
         internal static bool BeginActivityExport(HttpListenerContext context, ActivityLog log)
         {
@@ -46,27 +50,38 @@ namespace LicenseServer
                 return Reject(415, "Submit the export form on the Licenses page.");
             if (request.ContentLength64 < 1 || request.ContentLength64 > 16384)
                 return Reject(413, "The form has an invalid size.");
+            string format;
             using (var reader = new StreamReader(request.InputStream, Encoding.UTF8))
             {
                 var form = HttpUtility.ParseQueryString(reader.ReadToEnd(), Encoding.UTF8);
                 if (!PasswordMatches(AdminPassword, form["password"]))
                     return Reject(403, "The administrator password is incorrect.");
+                format = form["format"];
             }
 
+            // Requests without a format retain the original CSV behavior.
+            if (format != null && format != "csv" && format != "bson")
+                return Reject(400, "Choose BSON or CSV.");
+
             // The download owns this response. The license request loop can serve the next activation immediately.
-            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents));
+            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents, format == "bson"));
         }
 
-        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents)
+        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents, bool bson)
         {
             try
             {
-                response.ContentType = "text/csv; charset=utf-8";
-                var filename = featureEvents ? "feature-events.csv" : "license-activity.csv";
+                response.ContentType = bson ? "application/bson" : "text/csv; charset=utf-8";
+                var filename = (featureEvents ? "feature-events" : "license-activity") + (bson ? ".bson" : ".csv");
                 response.Headers["Content-Disposition"] = "attachment; filename=\"" + filename + "\"";
                 response.SendChunked = true;
-                using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(true), 8192, true))
-                    log.ExportCsv(writer, featureEvents);
+                if (bson)
+                    log.ExportBson(response.OutputStream, featureEvents);
+                else
+                {
+                    using (var writer = new StreamWriter(response.OutputStream, new UTF8Encoding(true), 8192, true))
+                        log.ExportCsv(writer, featureEvents);
+                }
                 response.Close();
             }
             catch (Microsoft.Data.Sqlite.SqliteException)

@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Web;
 using Microsoft.Data.Sqlite;
 using Microsoft.VisualBasic.FileIO;
+using Newtonsoft.Json.Bson;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -284,7 +285,7 @@ namespace LicenseServer.Tests
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public async Task DownloadRequiresTheAdministratorAndReturnsStableCsv(bool featureEvents)
+        public async Task DownloadRequiresTheAdministratorAndReturnsStableExports(bool featureEvents)
         {
             var log = new ActivityLog(DatabasePath);
             log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
@@ -307,11 +308,13 @@ namespace LicenseServer.Tests
             using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
                 { BaseAddress = new Uri($"http://localhost:{port}/") };
 
-            async Task<HttpResponseMessage> Download(string supplied, bool crossSite = false)
+            async Task<HttpResponseMessage> Download(string supplied, bool crossSite = false, string format = null)
             {
                 var accepted = listener.GetContextAsync();
                 using var request = new HttpRequestMessage(HttpMethod.Post, featureEvents ? ServerPages.FeatureExportPath : ServerPages.ExportPath);
-                request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["password"] = supplied });
+                var form = new Dictionary<string, string> { ["password"] = supplied };
+                if (format != null) form.Add("format", format);
+                request.Content = new FormUrlEncodedContent(form);
                 if (crossSite) request.Headers.TryAddWithoutValidation("Origin", "https://other.example");
                 var sending = client.SendAsync(request);
                 var context = await accepted.WaitAsync(TimeSpan.FromSeconds(10));
@@ -356,6 +359,27 @@ namespace LicenseServer.Tests
                 Assert.EndsWith("Z", check["Time"]);
                 using var second = await Download(password);
                 Assert.Equal(text, await second.Content.ReadAsStringAsync());
+
+                using var binary = await Download(password, format: "bson");
+                Assert.Equal(HttpStatusCode.OK, binary.StatusCode);
+                Assert.Equal("application/bson", binary.Content.Headers.ContentType.MediaType);
+                Assert.True(binary.Headers.CacheControl.NoStore);
+                var kind = featureEvents ? "feature-events" : "license-activity";
+                Assert.Equal(kind + ".bson", binary.Content.Headers.ContentDisposition.FileName.Trim('"'));
+                using var bson = new BsonDataReader(await binary.Content.ReadAsStreamAsync())
+                {
+                    SupportMultipleContent = true,
+                    DateTimeKindHandling = DateTimeKind.Utc
+                };
+                Assert.Equal(kind, (string)JObject.Load(bson)["format"]);
+                Assert.True(bson.Read());
+                var record = JObject.Load(bson);
+                Assert.Equal(JTokenType.Date, record["Time"].Type);
+                Assert.Equal(check["Id"], record["Id"].ToString());
+                Assert.Equal(featureEvents ? "Finished" : "GetKey", (string)record[featureEvents ? "EventName" : "Event"]);
+                Assert.True(bson.Read());
+                Assert.Equal(1L, (long)JObject.Load(bson)["recordCount"]);
+                Assert.False(bson.Read());
             }
             finally { Environment.SetEnvironmentVariable(variable, previous); }
         }

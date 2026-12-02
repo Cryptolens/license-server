@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Bson;
 using Newtonsoft.Json.Linq;
 
 namespace LicenseServer
@@ -313,6 +314,67 @@ namespace LicenseServer
 
         internal void ExportCsv(TextWriter output, bool featureEvents = false)
         {
+            ExportRows(featureEvents,
+                columns => output.Write(string.Join(",", columns) + "\r\n"),
+                (columns, values) =>
+                {
+                    for (int i = 0; i < columns.Length; i++)
+                    {
+                        if (i > 0) output.Write(',');
+                        WriteCsvField(output, values[i]);
+                    }
+
+                    output.Write("\r\n");
+                });
+        }
+
+        internal void ExportBson(Stream output, bool featureEvents = false)
+        {
+            WriteBsonDocument(output, new JObject
+            {
+                ["format"] = featureEvents ? "feature-events" : "license-activity",
+                ["version"] = 1
+            });
+
+            long count = 0;
+            ExportRows(featureEvents, _ => { }, (columns, values) =>
+            {
+                var record = new JObject();
+                for (int i = 0; i < columns.Length; i++)
+                    record.Add(columns[i], BsonValue(columns[i], values[i]));
+
+                WriteBsonDocument(output, record);
+                count++;
+            });
+
+            WriteBsonDocument(output, new JObject { ["recordCount"] = count });
+        }
+
+        private static JToken BsonValue(string column, object value)
+        {
+            if (value == null || value == DBNull.Value)
+                return JValue.CreateNull();
+
+            switch (column)
+            {
+                case "Time":
+                case "ReceivedUtc":
+                case "FloatingExpires":
+                    return new JValue(DateTime.ParseExact((string)value, "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                        CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal));
+                default:
+                    return new JValue(value);
+            }
+        }
+
+        private static void WriteBsonDocument(Stream output, JObject document)
+        {
+            using (var writer = new BsonDataWriter(output) { CloseOutput = false })
+                document.WriteTo(writer);
+        }
+
+        private void ExportRows(bool featureEvents, Action<string[]> writeHeader, Action<string[], object[]> writeRow)
+        {
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: true))
             using (var command = connection.CreateCommand())
@@ -335,25 +397,25 @@ namespace LicenseServer
                 using (var reader = command.ExecuteReader())
                 {
                     var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
-                    output.Write(string.Join(",", columns));
-                    output.Write("\r\n");
-
+                    writeHeader(columns);
+                    var values = new object[columns.Length];
                     while (reader.Read())
                     {
-                        string eventName = featureEvents ? null : reader["Event"] as string ?? KeyLogStates.DefaultEventName(
-                            reader.GetInt16(reader.GetOrdinal("State")), reader["MachineCode"] as string);
-                        for (int i = 0; i < columns.Length; i++)
+                        reader.GetValues(values);
+                        if (!featureEvents)
                         {
-                            if (i > 0) output.Write(',');
-                            object value = reader.GetValue(i);
-                            if (columns[i] == "Event") value = eventName;
-                            else if (columns[i] == "DOIntValue" && value is long amount &&
-                                (eventName == nameof(APIMethod.DecrementIntValueToKey) || eventName == nameof(APIMethod.DecrementIntValueToMachineCode)))
-                                value = Math.Abs(amount);
+                            var eventIndex = reader.GetOrdinal("Event");
+                            var eventName = values[eventIndex] as string ?? KeyLogStates.DefaultEventName(
+                                reader.GetInt16(reader.GetOrdinal("State")), reader["MachineCode"] as string);
+                            values[eventIndex] = eventName;
 
-                            WriteCsvField(output, value);
+                            var amountIndex = reader.GetOrdinal("DOIntValue");
+                            if (values[amountIndex] is long amount &&
+                                (eventName == nameof(APIMethod.DecrementIntValueToKey) || eventName == nameof(APIMethod.DecrementIntValueToMachineCode)))
+                                values[amountIndex] = Math.Abs(amount);
                         }
-                        output.Write("\r\n");
+
+                        writeRow(columns, values);
                     }
                 }
                 transaction.Commit();

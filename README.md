@@ -237,7 +237,7 @@ For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:80
 
 ##### Exporting activity
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download CSV**. The file contains one row per event in recorded order.
+Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download**. BSON is the default format for importing into Devolens. Select CSV for a text export. Both formats contain the same events in recorded order.
 
 Each row has a stable `Id`, UTC `Time`, `Event` and numeric `State`. The server uses Devolens key-log codes where available. For example, `2014` is a regular floating activation, `2015` is an overdraft activation and `2024` is a floating capacity denial. A renewal keeps the same state as a grant and appears as `Renew`.
 
@@ -245,7 +245,9 @@ For results without a hosted code, including `GetKey` and license imports, the s
 
 `Product`, `LicenseKey` and `MachineCode` identify the license and device where known. Seat snapshots show the signed limit (`MaxNoOfMachines`), assigned node-locked seats (`NodeMachines`) and active floating leases including overdraft (`FloatingMachines`) at the time of the request. `FloatingExpires` gives the recorded lease expiry in UTC. A blank cell means no value was recorded. A zero count means the server observed zero seats. Data-object operations can include `DOId` and `DOIntValue` for the object and integer amount involved.
 
-The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite keeps the original identifiers.
+The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite and the BSON export keep the original identifiers. BSON is a binary format without built-in encryption.
+
+Each BSON export is a stream of BSON documents. The first document contains the report type in format and the schema version in version. Each following event uses the same field names as the CSV. Timestamps use BSON UTC datetimes and event identifiers retain the same text or integer representation as the CSV. The last document contains recordCount so Devolens can detect an incomplete transfer.
 
 ##### Retaining local logs
 
