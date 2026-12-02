@@ -453,11 +453,12 @@ namespace LicenseServer
             var databasePath = Path.Combine(dataDirectory, "license-service.sqlite");
             var needsLicenseStore = localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
                 || enableFileManagement || File.Exists(databasePath);
-            Activity = new ActivityLog(databasePath);
+            Activity = new ActivityLog(databasePath, logRetentionDays);
             try
             {
                 ServerDatabase.PreparePath(dataDirectory);
                 Activity.Initialize();
+                Activity.PruneExpired(DateTimeOffset.UtcNow);
             }
             catch (Exception ex) when (ex is SqliteException || ex is IOException || ex is UnauthorizedAccessException)
             {
@@ -568,7 +569,17 @@ namespace LicenseServer
                 tm.Enabled = true;
             }
 
-            Thread responseThread = new Thread(() => ResponseThread(configurationSource, signedConfigurationExpiry, logRetentionDays));
+            var activityLog = Activity;
+            Thread responseThread = new Thread(() =>
+            {
+                var cleanupInterval = TimeSpan.FromHours(1);
+                using (var retentionTimer = logRetentionDays > 0
+                    ? new Timer(_ => activityLog.PruneExpired(DateTimeOffset.UtcNow), null, cleanupInterval, cleanupInterval)
+                    : null)
+                {
+                    ResponseThread(configurationSource, signedConfigurationExpiry, logRetentionDays);
+                }
+            });
             responseThread.Start(); // start the response thread
 
             void FailStartup(string message)

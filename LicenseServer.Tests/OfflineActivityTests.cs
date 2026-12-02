@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Web;
 using Microsoft.Data.Sqlite;
 using Microsoft.VisualBasic.FileIO;
+using Newtonsoft.Json.Bson;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -41,6 +42,52 @@ namespace LicenseServer.Tests
         }
 
         private static List<Dictionary<string, string>> Export(ActivityLog log) => ReadCsv(ExportCsv(log));
+
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData(0, false)]
+        [InlineData(1, true)]
+        public void RetentionRemovesExpiredRowsFromBothExports(int? retentionDays, bool enabled)
+        {
+            var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+            var original = new ActivityLog(DatabasePath);
+            original.Initialize();
+
+            // Populate an existing database before restarting with a retention setting.
+            using (var connection = original.Open())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"INSERT INTO key_logs(event_id, occurred_at, state, source, device) VALUES
+                    ('00000000000000000000000000000001', $cutoff - 1, -1, 'local', 'expired'),
+                    ('00000000000000000000000000000002', $cutoff, -1, 'local', 'boundary'),
+                    ('00000000000000000000000000000003', $now, -1, 'local', 'recent');
+                    INSERT INTO feature_events(occurred_at, received_at, feature_name, event_name, value, currency, metadata) VALUES
+                    ($cutoff - 1, $now, 'expired', 'usage', 1, '', ''),
+                    ($cutoff, $now, 'boundary', 'usage', 1, '', ''),
+                    ($now, $now, 'recent', 'usage', 1, '', '');";
+                command.Parameters.AddWithValue("$cutoff", now.AddDays(-1).ToUnixTimeSeconds());
+                command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
+                command.ExecuteNonQuery();
+            }
+
+            var log = new ActivityLog(DatabasePath, retentionDays);
+            log.Initialize();
+            log.PruneExpired(now);
+
+            string[] expected = enabled ? new[] { "boundary", "recent" } : new[] { "expired", "boundary", "recent" };
+            AssertExports(expected);
+
+            log.PruneExpired(now.AddSeconds(1));
+            AssertExports(enabled ? new[] { "recent" } : expected);
+
+            void AssertExports(string[] names)
+            {
+                Assert.Equal(names, Export(log).Select(row => row["MachineCode"]));
+                using var output = new StringWriter();
+                log.ExportCsv(output, featureEvents: true);
+                Assert.Equal(names, ReadCsv(output.ToString()).Select(row => row["FeatureName"]));
+            }
+        }
 
         private static JObject StoredEvent(ActivityLog log, Dictionary<string, string> exported)
         {
@@ -238,7 +285,7 @@ namespace LicenseServer.Tests
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public async Task DownloadRequiresTheAdministratorAndReturnsStableCsv(bool featureEvents)
+        public async Task DownloadRequiresTheAdministratorAndReturnsStableExports(bool featureEvents)
         {
             var log = new ActivityLog(DatabasePath);
             log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
@@ -261,11 +308,13 @@ namespace LicenseServer.Tests
             using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
                 { BaseAddress = new Uri($"http://localhost:{port}/") };
 
-            async Task<HttpResponseMessage> Download(string supplied, bool crossSite = false)
+            async Task<HttpResponseMessage> Download(string supplied, bool crossSite = false, string format = null)
             {
                 var accepted = listener.GetContextAsync();
                 using var request = new HttpRequestMessage(HttpMethod.Post, featureEvents ? ServerPages.FeatureExportPath : ServerPages.ExportPath);
-                request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["password"] = supplied });
+                var form = new Dictionary<string, string> { ["password"] = supplied };
+                if (format != null) form.Add("format", format);
+                request.Content = new FormUrlEncodedContent(form);
                 if (crossSite) request.Headers.TryAddWithoutValidation("Origin", "https://other.example");
                 var sending = client.SendAsync(request);
                 var context = await accepted.WaitAsync(TimeSpan.FromSeconds(10));
@@ -310,6 +359,27 @@ namespace LicenseServer.Tests
                 Assert.EndsWith("Z", check["Time"]);
                 using var second = await Download(password);
                 Assert.Equal(text, await second.Content.ReadAsStringAsync());
+
+                using var binary = await Download(password, format: "bson");
+                Assert.Equal(HttpStatusCode.OK, binary.StatusCode);
+                Assert.Equal("application/bson", binary.Content.Headers.ContentType.MediaType);
+                Assert.True(binary.Headers.CacheControl.NoStore);
+                var kind = featureEvents ? "feature-events" : "license-activity";
+                Assert.Equal(kind + ".bson", binary.Content.Headers.ContentDisposition.FileName.Trim('"'));
+                using var bson = new BsonDataReader(await binary.Content.ReadAsStreamAsync())
+                {
+                    SupportMultipleContent = true,
+                    DateTimeKindHandling = DateTimeKind.Utc
+                };
+                Assert.Equal(kind, (string)JObject.Load(bson)["format"]);
+                Assert.True(bson.Read());
+                var record = JObject.Load(bson);
+                Assert.Equal(JTokenType.Date, record["Time"].Type);
+                Assert.Equal(check["Id"], record["Id"].ToString());
+                Assert.Equal(featureEvents ? "Finished" : "GetKey", (string)record[featureEvents ? "EventName" : "Event"]);
+                Assert.True(bson.Read());
+                Assert.Equal(1L, (long)JObject.Load(bson)["recordCount"]);
+                Assert.False(bson.Read());
             }
             finally { Environment.SetEnvironmentVariable(variable, previous); }
         }
