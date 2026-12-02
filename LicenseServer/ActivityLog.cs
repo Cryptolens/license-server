@@ -118,12 +118,14 @@ namespace LicenseServer
     internal sealed class ActivityLog
     {
         private readonly string connectionString;
+        private readonly int? retentionDays;
         private volatile string warning;
         internal string Warning => warning;
 
-        internal ActivityLog(string path)
+        internal ActivityLog(string path, int? retentionDays = null)
         {
             connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
+            this.retentionDays = retentionDays;
         }
 
         internal SqliteConnection Open()
@@ -153,8 +155,41 @@ namespace LicenseServer
                     command.ExecuteNonQuery();
                     UsageCounters.CreateSchema(command);
                     FeatureEvents.CreateSchema(command);
+                    if (retentionDays > 0)
+                    {
+                        command.CommandText = @"CREATE INDEX IF NOT EXISTS ix_key_logs_occurred_at ON key_logs(occurred_at);
+                            CREATE INDEX IF NOT EXISTS ix_feature_events_occurred_at ON feature_events(occurred_at);";
+                        command.ExecuteNonQuery();
+                    }
+
                     transaction.Commit();
                 }
+            }
+        }
+
+        internal void PruneExpired(DateTimeOffset now)
+        {
+            if (!(retentionDays > 0)) return;
+
+            // Both CSVs report occurrence time. A late submission still has its original age.
+            var cutoff = now.ToUnixTimeSeconds() - retentionDays.Value * 86400L;
+            try
+            {
+                using (var connection = Open())
+                using (var transaction = connection.BeginTransaction(deferred: false))
+                using (var command = connection.CreateCommand())
+                {
+                    command.Transaction = transaction;
+                    command.CommandText = @"DELETE FROM key_logs WHERE occurred_at < $cutoff;
+                        DELETE FROM feature_events WHERE occurred_at < $cutoff;";
+                    command.Parameters.AddWithValue("$cutoff", cutoff);
+                    command.ExecuteNonQuery();
+                    transaction.Commit();
+                }
+            }
+            catch (SqliteException)
+            {
+                Console.Error.WriteLine("Could not remove expired license activity and feature events. Cleanup will retry.");
             }
         }
 

@@ -233,7 +233,7 @@ Importing a newer signed file updates the allowance for the current period by th
 
 On the License Server configuration page, enable **Offline Mode** and **Allow Offline Feature Events**, generate the signed Configuration Data, and restart the server with it. Applications can then post to `/api/ai/RegisterEvent` or `/api/ai/RegisterEvents` without a loaded license. Supply `ProductId` if you include a license key. Online servers forward these requests to Devolens.
 
-For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` records one build. To download the application events stored in SQLite, open **Licenses**, select **Export Feature Events**, and enter the administrator password. Previously collected events remain available after collection is disabled.
+For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` records one build. To download the application events stored in SQLite, open **Licenses**, select **Export Feature Events**, and enter the administrator password. Previously collected events remain available after collection is disabled until the retention limit removes them.
 
 ##### Exporting activity
 
@@ -246,6 +246,10 @@ For results without a hosted code, including `GetKey` and license imports, the s
 `Product`, `LicenseKey` and `MachineCode` identify the license and device where known. Seat snapshots show the signed limit (`MaxNoOfMachines`), assigned node-locked seats (`NodeMachines`) and active floating leases including overdraft (`FloatingMachines`) at the time of the request. `FloatingExpires` gives the recorded lease expiry in UTC. A blank cell means no value was recorded. A zero count means the server observed zero seats. Data-object operations can include `DOId` and `DOIntValue` for the object and integer amount involved.
 
 The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite keeps the original identifiers.
+
+##### Retaining local logs
+
+Set **Log Retention** in the signed Configuration Data and restart the License Server. A positive number of days applies to both license activity and feature events. The server deletes rows older than that many 24-hour days using each event's UTC occurrence time. Cleanup runs at startup and once an hour. An unset or zero value keeps logs indefinitely.
 
 
 ### Loading settings from a config file

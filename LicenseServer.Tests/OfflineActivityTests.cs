@@ -42,6 +42,52 @@ namespace LicenseServer.Tests
 
         private static List<Dictionary<string, string>> Export(ActivityLog log) => ReadCsv(ExportCsv(log));
 
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData(0, false)]
+        [InlineData(1, true)]
+        public void RetentionRemovesExpiredRowsFromBothExports(int? retentionDays, bool enabled)
+        {
+            var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+            var original = new ActivityLog(DatabasePath);
+            original.Initialize();
+
+            // Populate an existing database before restarting with a retention setting.
+            using (var connection = original.Open())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"INSERT INTO key_logs(event_id, occurred_at, state, source, device) VALUES
+                    ('00000000000000000000000000000001', $cutoff - 1, -1, 'local', 'expired'),
+                    ('00000000000000000000000000000002', $cutoff, -1, 'local', 'boundary'),
+                    ('00000000000000000000000000000003', $now, -1, 'local', 'recent');
+                    INSERT INTO feature_events(occurred_at, received_at, feature_name, event_name, value, currency, metadata) VALUES
+                    ($cutoff - 1, $now, 'expired', 'usage', 1, '', ''),
+                    ($cutoff, $now, 'boundary', 'usage', 1, '', ''),
+                    ($now, $now, 'recent', 'usage', 1, '', '');";
+                command.Parameters.AddWithValue("$cutoff", now.AddDays(-1).ToUnixTimeSeconds());
+                command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
+                command.ExecuteNonQuery();
+            }
+
+            var log = new ActivityLog(DatabasePath, retentionDays);
+            log.Initialize();
+            log.PruneExpired(now);
+
+            string[] expected = enabled ? new[] { "boundary", "recent" } : new[] { "expired", "boundary", "recent" };
+            AssertExports(expected);
+
+            log.PruneExpired(now.AddSeconds(1));
+            AssertExports(enabled ? new[] { "recent" } : expected);
+
+            void AssertExports(string[] names)
+            {
+                Assert.Equal(names, Export(log).Select(row => row["MachineCode"]));
+                using var output = new StringWriter();
+                log.ExportCsv(output, featureEvents: true);
+                Assert.Equal(names, ReadCsv(output.ToString()).Select(row => row["FeatureName"]));
+            }
+        }
+
         private static JObject StoredEvent(ActivityLog log, Dictionary<string, string> exported)
         {
             using var connection = log.Open();
