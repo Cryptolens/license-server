@@ -34,25 +34,25 @@ LicenseSerer.exe -config <the configuration string>
 ```
 3. By using a `config.json` file (not recommended).
 
-### Packaging self-contained Linux builds
+### Packaging self-contained builds
 
-On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads four Linux archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
+On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads the Linux, Windows, and macOS archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
 
-On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Bash and `tar`, run:
+The packages bundle .NET 10 or .NET 6 for x64 and ARM64. The platform appears in the filename as `linux`, `win`, or `osx`. Windows packages use `.zip`. Linux and macOS packages use `.tar.gz` to preserve the executable permissions. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
 
-```bash
-bash scripts/package-linux.sh 2.14.0
-```
-
-Use the actual server release version as the argument. The script writes the publish folders and matching `.tar.gz` files under `artifacts/`. For example, `license-server-v2.14.0-net10.0-linux-x64.tar.gz` contains `license-server-v2.14.0-net10.0-linux-x64/`. Each server version gets four packages: `net10.0` and `net6.0` for `linux-x64` and `linux-arm64`. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
-
-Copy the appropriate archive to the offline host and extract it. Keep the entire folder together. Each package includes its .NET runtime and requires a compatible glibc-based Linux distribution with the [.NET native system dependencies](https://learn.microsoft.com/dotnet/core/install/linux).
+On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Bash, `tar`, and `zip`, run the command for the platform you want to package.
 
 ```bash
-tar -xzf license-server-v2.14.0-net10.0-linux-x64.tar.gz
-cd license-server-v2.14.0-net10.0-linux-x64
-./LicenseServer -config-file /path/to/signed-configuration
+bash scripts/package-release.sh linux 2.14.0
+bash scripts/package-release.sh win 2.14.0
+bash scripts/package-release.sh osx 2.14.0
 ```
+
+Use the actual server release version as the argument. Publish folders and archives go under `artifacts/`. The `scripts/package-linux.sh` command is also available for building Linux packages.
+
+Copy the appropriate archive to the offline host and extract it. Keep the entire folder together. Each package includes its .NET runtime and requires a compatible host operating system. Linux builds require a glibc-based distribution with the [.NET native system dependencies](https://learn.microsoft.com/dotnet/core/install/linux).
+
+On Linux or macOS, run `./LicenseServer -config-file /path/to/signed-configuration` from the extracted folder. On Windows, run `.\LicenseServer.exe -config-file C:\path\to\signed-configuration` from an elevated PowerShell.
 
 Use the existing [offline license setup](#customers-who-are-permanently-offline) with these packages. The [Docker packaging and startup instructions](container/README.md) apply when deploying the container image.
 
@@ -103,7 +103,7 @@ For newer versions of the license server, you can [this configuration](https://a
 If you would like to run the license server as a service on Windows, you can accomplish that as described [here](#running-the-license-server-as-a-service).
 
 ### Running on Linux and Mac
-On Linux, use the [self-contained Linux build](#packaging-self-contained-linux-builds) to run directly without a system .NET install. For a framework-dependent build on Linux or macOS, install the runtime that matches the build target and launch it as follows:
+On Linux or macOS, use the [self-contained package](#packaging-self-contained-builds) to run directly without a system .NET install. For a framework-dependent build on Linux or macOS, install the runtime that matches the build target and launch it as follows:
 
 ```
 dotnet LicenseServer.dll

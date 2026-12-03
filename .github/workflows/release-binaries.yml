@@ -34,15 +34,20 @@ jobs:
       - name: Run License Server tests
         run: dotnet test LicenseServer.Tests/LicenseServer.Tests.csproj --configuration Release
 
-      - name: Package Linux binaries
+      - name: Package Linux, Windows, and macOS binaries
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-        run: bash scripts/package-linux.sh "$RELEASE_VERSION"
+        run: |
+          for platform in linux win osx; do
+            bash scripts/package-release.sh "$platform" "$RELEASE_VERSION"
+          done
 
-      - name: Upload Linux release binaries
+      - name: Upload release binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: license-server-v${{ steps.release.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/license-server-v${{ steps.release.outputs.version }}-*.tar.gz
+          path: |
+            artifacts/license-server-v${{ steps.release.outputs.version }}-*.tar.gz
+            artifacts/license-server-v${{ steps.release.outputs.version }}-*.zip
           if-no-files-found: error
           compression-level: 0
