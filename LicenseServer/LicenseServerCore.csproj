@@ -18,14 +18,13 @@
     
   <PackageId>LicenseServer</PackageId>
     
-  <AssemblyVersion Condition="'$(LicenseServerReleaseVersion)' == ''">2.12.3.0</AssemblyVersion>
+  <AssemblyVersion>2.12.3.0</AssemblyVersion>
     
-  <FileVersion Condition="'$(LicenseServerReleaseVersion)' == ''">2.12.3.0</FileVersion>
+  <FileVersion>2.12.3.0</FileVersion>
     
   <Copyright>Copyright © 2019 - 2023 Cryptolens AB</Copyright>
     
-  <Version Condition="'$(LicenseServerReleaseVersion)' == ''">2.12</Version>
-  <Version Condition="'$(LicenseServerReleaseVersion)' != ''">$(LicenseServerReleaseVersion)</Version>
+  <Version>2.12</Version>
     
   <AssemblyName>LicenseServer</AssemblyName>
     
@@ -38,10 +37,7 @@
 
   <ItemGroup>
     <PackageReference Include="Cryptolens.Licensing.CrossPlatform" Version="4.0.34" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" Condition="'$(UseLegacySqliteBundle)' != 'true'" />
-    <!-- The newer native SQLite bundle requires glibc 2.34. Keep older Linux hosts supported in the portable packages. -->
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" Condition="'$(UseLegacySqliteBundle)' == 'true'" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.11" Condition="'$(UseLegacySqliteBundle)' == 'true'" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="MessagePack" Version="2.2.85" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Newtonsoft.Json.Bson" Version="1.0.3" />
@@ -50,8 +46,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LicenseServer.Tests" />
-    <AssemblyMetadata Include="LicenseServerReleaseVersion" Value="$(LicenseServerReleaseVersion)"
-                      Condition="'$(LicenseServerReleaseVersion)' != ''" />
     <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\license-actions.js;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
       <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

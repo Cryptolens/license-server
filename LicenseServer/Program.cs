@@ -8,7 +8,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Linq;
-using System.Reflection;
 
 using System.Net;
 using System.Threading;
@@ -116,10 +115,7 @@ namespace LicenseServer
         {
             LicenseFileErrors.Clear();
             var activationSources = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            var releaseVersion = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(attribute => attribute.Key == "LicenseServerReleaseVersion")?.Value;
-            var displayVersion = releaseVersion == null ? versionInfo : $"v{releaseVersion}";
-            Console.WriteLine($"Cryptolens License Server {displayVersion}\n");
+            Console.WriteLine($"Cryptolens License Server {versionInfo}\n");
 
             var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
