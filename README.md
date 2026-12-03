@@ -57,6 +57,17 @@ On Linux or macOS, run `./LicenseServer -config-file /path/to/signed-configurati
 Use the existing [offline license setup](#customers-who-are-permanently-offline) with these packages. The [Docker packaging and startup instructions](container/README.md) apply when deploying the container image.
 
 
+### Building the combined binaries.zip
+
+CI also creates `binaries.zip`. It includes the legacy `net461/`, `net5.0/`, and `net6.0/` folders, plus the four self-contained Linux publish folders for the selected version. Linux users can run `dotnet LicenseServer.dll` from either legacy .NET folder if the matching runtime is installed. To use a bundled runtime, run `./LicenseServer` from the appropriate self-contained folder.
+
+To build the ZIP locally, generate the Linux packages first and then run:
+
+```bash
+bash scripts/package-linux.sh 2.14.0
+bash scripts/package-binaries.sh 2.14.0
+```
+
 ### Building the server yourself
 If you need the local floating license server and cannot use environment variables or pass the configuration string as a command line argument as described [here](#alternative-ways-to-configure-the-server), the license server needs to be compiled on your end to create the binaries. All configuration is stored inside the `ConfigurationFromCryptolens` variable in `Program.cs`, which can be created on [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False). In other words, there is no need to provide any arguments when calling the license server or use an external configuration file.
 

@@ -2,7 +2,7 @@
   "releases": [
     {
       "version": "2.14.0",
-      "description": "Adds self-contained .NET 10 and .NET 6 packages for Linux, Windows, and macOS on x64 and ARM64."
+      "description": "Adds self-contained .NET 10 and .NET 6 packages for Linux, Windows, and macOS on x64 and ARM64, alongside the legacy builds in binaries.zip."
     },
     {
       "version": "2.13.0",
