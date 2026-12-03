@@ -34,6 +34,42 @@ LicenseSerer.exe -config <the configuration string>
 ```
 3. By using a `config.json` file (not recommended).
 
+### Packaging self-contained builds
+
+On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads the Linux, Windows, and macOS archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
+
+The packages bundle .NET 10 or .NET 6 for x64 and ARM64. The platform appears in the filename as `linux`, `win`, or `osx`. Windows packages use `.zip`. Linux and macOS packages use `.tar.gz` to preserve the executable permissions. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
+
+On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Bash, `tar`, and `zip`, run the command for the platform you want to package.
+
+On Windows, build the release archives in WSL using the .NET 10 SDK installed inside WSL. Keep both the checkout and the build output on the WSL Linux filesystem, for example `~/src/license-server` and its `artifacts/` directory. Paths under `/mnt/c` use the Windows filesystem. Packaging from the Linux filesystem preserves the executable permissions needed by the Linux and macOS launchers, including the Linux launchers in `binaries.zip`.
+
+```bash
+bash scripts/package-release.sh linux 2.14.0
+bash scripts/package-release.sh win 2.14.0
+bash scripts/package-release.sh osx 2.14.0
+```
+
+Use the actual server release version as the argument. Publish folders and archives go under `artifacts/`. The `scripts/package-linux.sh` command is also available for building Linux packages.
+
+Copy the appropriate archive to the offline host and extract it. Keep the entire folder together. Each package includes its .NET runtime and requires a compatible host operating system. Linux builds require a glibc-based distribution with the [.NET native system dependencies](https://learn.microsoft.com/dotnet/core/install/linux).
+
+On Linux or macOS, run `./LicenseServer -config-file /path/to/signed-configuration` from the extracted folder. On Windows, run `.\LicenseServer.exe -config-file C:\path\to\signed-configuration` from an elevated PowerShell.
+
+Use the existing [offline license setup](#customers-who-are-permanently-offline) with these packages. The [Docker packaging and startup instructions](container/README.md) apply when deploying the container image.
+
+
+### Building the combined binaries.zip
+
+CI also creates `binaries.zip`. It includes the legacy `net461/`, `net5.0/`, and `net6.0/` folders, plus the four self-contained Linux publish folders for the selected version. Linux users can run `dotnet LicenseServer.dll` from either legacy .NET folder if the matching runtime is installed. To use a bundled runtime, run `./LicenseServer` from the appropriate self-contained folder.
+
+To build the ZIP locally, generate the Linux packages first and then run:
+
+```bash
+bash scripts/package-linux.sh 2.14.0
+bash scripts/package-binaries.sh 2.14.0
+```
+
 ### Building the server yourself
 If you need the local floating license server and cannot use environment variables or pass the configuration string as a command line argument as described [here](#alternative-ways-to-configure-the-server), the license server needs to be compiled on your end to create the binaries. All configuration is stored inside the `ConfigurationFromCryptolens` variable in `Program.cs`, which can be created on [this page](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False). In other words, there is no need to provide any arguments when calling the license server or use an external configuration file.
 
@@ -41,9 +77,7 @@ The license server can be compiled on most operating systems and the process is 
 
 #### Install .NET
 
-> To build all targets in the current checkout, use the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The .NET 6 instructions below apply to older releases.
-
-To install .NET, visit https://dotnet.microsoft.com/en-us/download/dotnet/6.0 and download the SDK (i.e. not the runtime).
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) for your operating system and CPU architecture to build and run the current checkout.
 
 #### Configuring the server
 There are three steps involved:
@@ -54,14 +88,21 @@ There are three steps involved:
 
 Later in this tutorial, there are examples of calling the license server using command line arguments. We recommend to use the configuration string as described in (1) if possible. If you have any questions, please reach out to us at support@cryptolens.io.
 
-#### Building the server
-To build the server, you can run the following command in the folder that contains the `LicenseServerCore.sln` file:
+#### Building and running the server
 
-```
-dotnet build LicenseServerCore.sln --configuration Release
+From the repository root, build the .NET 10 target, then launch the DLL from the output directory:
+
+```sh
+dotnet build LicenseServer/LicenseServerCore.csproj --configuration Release -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false
+cd LicenseServer/bin/Release/net10.0
+dotnet LicenseServer.dll
 ```
 
-From now on, you can use the instructions further down on this page to launch the executable.
+If you saved the signed configuration to a file, specify its path when you launch the server:
+
+```sh
+dotnet LicenseServer.dll -config-file /path/to/signed-configuration
+```
 
 ## Starting the server
 
@@ -80,13 +121,13 @@ For newer versions of the license server, you can [this configuration](https://a
 If you would like to run the license server as a service on Windows, you can accomplish that as described [here](#running-the-license-server-as-a-service).
 
 ### Running on Linux and Mac
-To run the license server on either Linux or Mac, you need to make sure that .NET 5 runtime or later is installed (read more [here](https://dotnet.microsoft.com/download/dotnet/5.0)). Once it is installed, the license server can be started as follows:
+On Linux or macOS, use the [self-contained package](#packaging-self-contained-builds) to run directly without a system .NET install. For a framework-dependent build on Linux or macOS, install the runtime that matches the build target and launch it as follows:
 
 ```
 dotnet LicenseServer.dll
 ```
 
-In the rest of the article, you just need to add `dotnet` before launching the server. Everything else is the same. Based on our tests, no sudo access is needed to run the license server on Linux.
+Running the license server on Linux does not require sudo with the default port.
 
 ## Allowing ports (Windows only)
 
