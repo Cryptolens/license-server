@@ -1,0 +1,12 @@
+{
+  "releases": [
+    {
+      "version": "2.14.0",
+      "description": "Adds self-contained .NET 10 and .NET 6 Linux packages for x64 and ARM64."
+    },
+    {
+      "version": "2.13.0",
+      "description": "Adds command-line configuration and Windows event logging."
+    }
+  ]
+}

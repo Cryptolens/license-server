@@ -36,19 +36,21 @@ LicenseSerer.exe -config <the configuration string>
 
 ### Packaging self-contained Linux builds
 
+On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads four Linux archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
+
 On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Bash and `tar`, run:
 
 ```bash
-bash scripts/package-linux.sh 2.13
+bash scripts/package-linux.sh 2.14.0
 ```
 
-Use the actual server release version as the argument. The script writes the publish folders and matching `.tar.gz` files under `artifacts/`. For example, `license-server-v2.13-net10.0-linux-x64.tar.gz` contains `license-server-v2.13-net10.0-linux-x64/`. Each server version gets four packages: `net10.0` and `net6.0` for `linux-x64` and `linux-arm64`. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
+Use the actual server release version as the argument. The script writes the publish folders and matching `.tar.gz` files under `artifacts/`. For example, `license-server-v2.14.0-net10.0-linux-x64.tar.gz` contains `license-server-v2.14.0-net10.0-linux-x64/`. Each server version gets four packages: `net10.0` and `net6.0` for `linux-x64` and `linux-arm64`. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
 
 Copy the appropriate archive to the offline host and extract it. Keep the entire folder together. Each package includes its .NET runtime and requires a compatible glibc-based Linux distribution with the [.NET native system dependencies](https://learn.microsoft.com/dotnet/core/install/linux).
 
 ```bash
-tar -xzf license-server-v2.13-net10.0-linux-x64.tar.gz
-cd license-server-v2.13-net10.0-linux-x64
+tar -xzf license-server-v2.14.0-net10.0-linux-x64.tar.gz
+cd license-server-v2.14.0-net10.0-linux-x64
 ./LicenseServer -config-file /path/to/signed-configuration
 ```
 
