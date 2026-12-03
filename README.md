@@ -75,9 +75,7 @@ The license server can be compiled on most operating systems and the process is 
 
 #### Install .NET
 
-> To build all targets in the current checkout, use the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). The .NET 6 instructions below apply to older releases.
-
-To install .NET, visit https://dotnet.microsoft.com/en-us/download/dotnet/6.0 and download the SDK (i.e. not the runtime).
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) for your operating system and CPU architecture to build and run the current checkout.
 
 #### Configuring the server
 There are three steps involved:
@@ -88,14 +86,21 @@ There are three steps involved:
 
 Later in this tutorial, there are examples of calling the license server using command line arguments. We recommend to use the configuration string as described in (1) if possible. If you have any questions, please reach out to us at support@cryptolens.io.
 
-#### Building the server
-To build the server, you can run the following command in the folder that contains the `LicenseServerCore.sln` file:
+#### Building and running the server
 
-```
-dotnet build LicenseServerCore.sln --configuration Release
+From the repository root, build the .NET 10 target, then launch the DLL from the output directory:
+
+```sh
+dotnet build LicenseServer/LicenseServerCore.csproj --configuration Release -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false
+cd LicenseServer/bin/Release/net10.0
+dotnet LicenseServer.dll
 ```
 
-From now on, you can use the instructions further down on this page to launch the executable.
+If you saved the signed configuration to a file, specify its path when you launch the server:
+
+```sh
+dotnet LicenseServer.dll -config-file /path/to/signed-configuration
+```
 
 ## Starting the server
 
