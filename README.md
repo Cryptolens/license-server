@@ -42,6 +42,8 @@ The packages bundle .NET 10 or .NET 6 for x64 and ARM64. The platform appears in
 
 On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), Bash, `tar`, and `zip`, run the command for the platform you want to package.
 
+On Windows, build the release archives in WSL using the .NET 10 SDK installed inside WSL. Keep both the checkout and the build output on the WSL Linux filesystem, for example `~/src/license-server` and its `artifacts/` directory. Paths under `/mnt/c` use the Windows filesystem. Packaging from the Linux filesystem preserves the executable permissions needed by the Linux and macOS launchers, including the Linux launchers in `binaries.zip`.
+
 ```bash
 bash scripts/package-release.sh linux 2.14.0
 bash scripts/package-release.sh win 2.14.0
