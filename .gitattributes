@@ -1,2 +1,3 @@
 /container/*.sh text eol=lf
 /test-requests/*.sh text eol=lf
+/scripts/*.sh text eol=lf

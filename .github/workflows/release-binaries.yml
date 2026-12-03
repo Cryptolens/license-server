@@ -1,0 +1,55 @@
+name: Build License Server release binaries
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Read release version
+        id: release
+        run: |
+          version=$(jq -er '
+            .releases[0].version
+            | strings
+            | select(test("\\A(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z"))
+          ' release-versions.json)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Run License Server tests
+        run: dotnet test LicenseServer.Tests/LicenseServer.Tests.csproj --configuration Release
+
+      - name: Package Linux, Windows, and macOS binaries
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          for platform in linux win osx; do
+            bash scripts/package-release.sh "$platform" "$RELEASE_VERSION"
+          done
+          bash scripts/package-binaries.sh "$RELEASE_VERSION"
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: license-server-v${{ steps.release.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/binaries.zip
+            artifacts/license-server-v${{ steps.release.outputs.version }}-*.tar.gz
+            artifacts/license-server-v${{ steps.release.outputs.version }}-*.zip
+          if-no-files-found: error
+          compression-level: 0
