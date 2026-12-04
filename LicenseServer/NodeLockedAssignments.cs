@@ -20,7 +20,8 @@ namespace LicenseServer
             this.policy = policy;
             this.activity = activity ?? new ActivityLog(databasePath);
             if (activity == null) this.activity.Initialize();
-            if (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)
+            bool mlDsaPolicy = !string.IsNullOrWhiteSpace(policy.MlDsaPublisherKey);
+            if ((!mlDsaPolicy && (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)))
                 || policy.CacheLength <= 0 || policy.ReassignmentCooldownDays < 0)
                 throw new InvalidOperationException("Local assignments require a signed configuration with signing keys and a positive cache length.");
 
@@ -87,6 +88,9 @@ namespace LicenseServer
 
         internal string RegisterFile(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key, LAResult entry)
         {
+            if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
+                return "An ML-DSA publisher entitlement is required.";
+
             if (!entry.HasSignedAssignmentFields || entry.LicenseKey.MaxNoOfMachines < 0)
                 return "Local assignments require a signed machine limit and device list in the license file.";
             var age = DateTime.UtcNow - entry.SignDate;
@@ -96,7 +100,10 @@ namespace LicenseServer
             using (var command = Command(connection, transaction, key))
             {
                 command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(entry.SignDate));
-                command.Parameters.AddWithValue("$publisher", policy.RSAPublicKey);
+                // The signed configuration can retain the legacy publisher identifier to migrate existing assignments.
+                var publisherId = string.IsNullOrWhiteSpace(policy.RSAPublicKey)
+                    ? "ML-DSA:" + policy.MlDsaPublisherId : policy.RSAPublicKey;
+                command.Parameters.AddWithValue("$publisher", publisherId);
                 command.CommandText = "SELECT COUNT(*) FROM node_license_files WHERE product_id=$product AND license_key=$key";
                 var firstImport = (long)command.ExecuteScalar() == 0;
                 command.CommandText = @"INSERT INTO node_license_files(product_id,license_key,publisher,signed_at)
@@ -144,7 +151,7 @@ namespace LicenseServer
         }
 
         internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating,
-            ActivityEvent entry = null)
+            ActivityEvent entry = null, Func<string, string> mlDsaSigner = null)
         {
             entry = entry ?? new ActivityEvent(getKey ? "GetKey" : "Activate", key, machineCode);
             entry.LocalNodes = true;
@@ -170,7 +177,8 @@ namespace LicenseServer
                     machines.AddRange(leases.Select(Helpers.FloatingResponseDevice));
                 }
 
-                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey, preservePublisherFields: true);
+                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey,
+                    preservePublisherFields: true, mlDsaSigner: mlDsaSigner);
                 if (!getKey)
                 {
                     using (var command = Command(connection, transaction, key))
@@ -207,6 +215,8 @@ namespace LicenseServer
             out LAResult entry, bool checkNamedCapacity, ActivityEvent activation = null)
         {
             if (!files.TryGetValue(key, out entry)) return "A verified activation file is required for this license.";
+            if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
+                return "An ML-DSA publisher entitlement is required.";
             var now = DateTime.UtcNow;
             if (policy.ValidUntil.UtcDateTime <= now) return "The signed server configuration has expired.";
             if (entry.LicenseKey.Block)

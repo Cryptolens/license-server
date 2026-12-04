@@ -37,6 +37,7 @@ namespace LicenseServer
         internal string ActivationFilePath { get; set; }
         internal bool HasSignedAssignmentFields { get; set; }
         internal bool PublisherVerified { get; set; }
+        internal string OfflinePublisherPayload { get; set; }
         internal List<CounterResetRule> ResetRules { get; set; } = new List<CounterResetRule>();
         internal int? SignedMachineLimit { get; set; }
         internal bool HasSignedDeviceList { get; set; }

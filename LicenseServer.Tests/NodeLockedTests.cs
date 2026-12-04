@@ -68,6 +68,30 @@ namespace LicenseServer.Tests
         private long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         [Fact]
+        public void SameLocalAssignmentSupportsLegacyRsaAndMlDsaClients()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var mlDsaKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var signing = LocalSigningPolicy.FromMlDsaKey(true, mlDsaKey.ExportPkcs8PrivateKeyPem());
+#pragma warning restore SYSLIB5006
+            var assignments = Open(FileWith(1, Now - 10, "machine-a"));
+            var rsa = JObject.Parse(assignments.SignedResponse(key, false, "machine-a", null));
+            Assert.True(server.VerifyData(Convert.FromBase64String((string)rsa["LicenseKey"]),
+                Convert.FromBase64String((string)rsa["Signature"]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+
+            var pqc = JObject.Parse(assignments.SignedResponse(key, false, "machine-a", null, mlDsaSigner: signing.Sign));
+            var payload = Convert.FromBase64String((string)pqc["signedPayload"]);
+            Assert.True(mlDsaKey.VerifyData(payload, Convert.FromBase64String((string)pqc["signature"])));
+            Assert.Equal("machine-a", (string)JObject.Parse(Encoding.UTF8.GetString(payload))["license"]["ActivatedMachines"][0]["Mid"]);
+        }
+
+        [Fact]
         public void LicenseCardsShowCurrentUsersForEachEnabledModeAfterRestart()
         {
             var file = FileWith(0, Now - 5);
@@ -513,15 +537,28 @@ namespace LicenseServer.Tests
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
             Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
-            Assert.Equal(0x9f, current[0]);
+            var reader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
+            Assert.Equal(17, reader.ReadArrayHeader());
 
-            // The trailing fields in this fixture each occupy a single byte.
             LicenseServerConfiguration ReadEarlierContract(int fieldCount)
             {
-                var earlier = current.Take(current.Length - (15 - fieldCount)).ToArray();
+                var earlierReader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
+                earlierReader.ReadArrayHeader();
+                var start = (int)earlierReader.Consumed;
+                for (var field = 0; field < fieldCount; field++)
+                    earlierReader.Skip();
+
+                // The earlier contracts use a one-byte array header.
+                var length = (int)earlierReader.Consumed - start;
+                var earlier = new byte[1 + length];
                 earlier[0] = (byte)(0x90 + fieldCount);
+                Array.Copy(current, start, earlier, 1, length);
                 return ReadSignedConfiguration(earlier);
             }
+
+            var beforeMlDsa = ReadEarlierContract(15);
+            Assert.False(beforeMlDsa.EnableMlDsaResponses);
+            Assert.Null(beforeMlDsa.MlDsaServerPrivateKey);
 
             var beforeRetention = ReadEarlierContract(14);
             Assert.Null(beforeRetention.LogRetentionDays);

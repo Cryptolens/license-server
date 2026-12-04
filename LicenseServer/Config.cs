@@ -58,6 +58,20 @@ namespace LicenseServer
         public bool AllowOfflineFeatureEvents { get; set; }
         [Key(14)]
         public int? LogRetentionDays { get; set; }
+        [Key(15)]
+        public bool EnableMlDsaResponses { get; set; }
+        [Key(16)]
+        public string MlDsaServerPrivateKey { get; set; }
+
+        // Only the authenticated offline JSON format carries these fields.
+        [IgnoreMember]
+        public string MlDsaPublisherKey { get; set; }
+        [IgnoreMember]
+        public string MlDsaPublisherId { get; set; }
+        [IgnoreMember]
+        public string MlDsaServerPublicKey { get; set; }
+        [IgnoreMember]
+        public string OfflineRsaServerPublicKey { get; set; }
 
     }
 

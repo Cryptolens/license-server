@@ -382,3 +382,71 @@ dotnet LicenseServer.exe -config <paste configuration string here>
 ```
 
 The configuration string can be obtained at [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver).
+
+## ML-DSA license responses
+
+The .NET 10 License Server can issue ML-DSA-44 responses for locally managed floating and named assignments. It requires a signed License Server configuration, a positive license cache lifetime, and a host cryptographic provider with ML-DSA enabled. The Resolute container uses OpenSSL 3.5. On Windows, the runtime uses CNG.
+
+| Environment setting | Default | Effect |
+|---|---|---|
+| `LICENSE_SERVER_ENABLE_RSA` | `true` | Allows the legacy `Activate` and `GetKey` response path, including forwarding to the upstream API. |
+| `LICENSE_SERVER_ENABLE_ML_DSA` | The signed configuration's `EnableMlDsaResponses` setting | Overrides whether the server accepts `LicenseFormat=MLDsaV1` for local responses. Older configurations default to RSA. |
+
+On the Devolens dashboard's License Server page, select **Enable ML-DSA Responses**, keep local floating enabled with a positive cache length, and generate **Configuration Data**. The dashboard reuses the account's existing response keys and issues an ML-DSA key on first use. Supply the signed configuration through the normal server configuration options and distribute the displayed ML-DSA public key to the SDKs. Existing clients can keep requesting RSA responses with the same RSA public key.
+
+The signed configuration contains the server's private signing keys. Give it only to the server's administrators. The server checks its provider and embedded private key at startup when ML-DSA is enabled. Requests for a disabled format return an error. If both formats are disabled, `Activate` and `GetKey` reject all requests.
+
+The opt-in client sends a form POST to `/api/key/Activate` or `/api/key/GetKey` with `LicenseFormat=MLDsaV1` and the usual product, license and activation parameters. A successful response contains `result: 0`, `message`, `signedPayload` and `signature`. Both binary fields use standard padded Base64. The server uses pure ML-DSA-44 with an empty context to sign the exact decoded UTF-8 bytes of `signedPayload`. The client verifies those bytes before parsing the signed JSON fields:
+
+- `format` is `MLDsaV1`.
+- `algorithm` is `ML-DSA-44`.
+- `keyId` is lowercase hexadecimal SHA-256 of the DER SubjectPublicKeyInfo of the pinned public key.
+- `license` contains the platform-independent license claims. Check the requested `ProductId` and `Key`, then apply the application’s machine, lease and expiry rules.
+
+Save the complete response to verify it offline. Existing publisher-signed `.skm` files and License Server configuration files use their RSA trust roots during this pilot.
+
+## Issuing and running offline ML-DSA packages
+
+Use the .NET 10 License Server build and an ML-DSA-capable system provider for issuance and operation. The issuer and the running License Server can be on different machines. Keep the configuration issuer's and publisher's ML-DSA-44 private keys on the issuing machines. Provision the trusted issuer **public** key through `LICENSE_SERVER_ML_DSA_CONFIG_ROOT` from an authenticated channel. The server verifies the configuration against that trust anchor and reads the publisher key and response keys from the verified configuration.
+
+The issuer commands sign trusted JSON exports or policy inputs. Run them with the same authorization you use to issue the corresponding RSA configurations and entitlements. Transfer the signed configuration privately because it includes the server's response private keys.
+
+~~~sh
+dotnet LicenseServer.dll --sign-offline-config offline-config.json config-issuer-private.pem license-server-config.txt
+dotnet LicenseServer.dll --sign-offline-license license-claims.json publisher-private.pem entitlement.skm
+~~~
+
+Both commands create new files. The configuration JSON uses the normal configuration field names, including:
+
+| Field | Value |
+|---|---|
+| OfflineMode | Must be true. |
+| Port, CacheLength, ValidUntil | A valid port, positive entitlement freshness in days, and the configuration expiry in ISO 8601 format. |
+| LocalFloatingServer, AllowLocalNodeLockedActivations | Enable one or both local licensing modes. |
+| ActivationFiles, PathToCacheFolder | Use paths on the destination server. An administrator can also import the signed .skm file through the local dashboard. |
+| MlDsaPublisherKey | Publisher's ML-DSA-44 public key as a SubjectPublicKeyInfo PEM string. |
+| MlDsaPublisherId | A stable publisher identifier chosen by the trusted issuer. Keep it across publisher key rotations. |
+| EnableMlDsaResponses | Enables ML-DSA responses by default. Strict mode always enables them. |
+| MlDsaServerPrivateKey | The local server's ML-DSA-44 response private key in PKCS#8 PEM format. |
+| MlDsaServerPublicKey | The matching ML-DSA-44 public key as a SubjectPublicKeyInfo PEM string. |
+| ServerKey, OfflineRsaServerPublicKey | The local RSA response key's private and public XML values when RSA responses are enabled. |
+| RSAPublicKey | For migrating a legacy named-assignment database, retain the previous configuration's publisher RSA public XML exactly as issued. This identifies existing rows for the publisher. Entitlement verification uses MlDsaPublisherKey. |
+
+Keep the issuer and publisher private keys on the issuing machines. The entitlement input is the platform-independent license claims JSON, with Unix-second timestamps and the authoritative ProductId, Key, SignDate, Expires, Block, MaxNoOfMachines and ActivatedMachines fields. If issuing from an existing StringSign response, use the license JSON inside the Base64 LicenseKey field from an authenticated publisher source. Preserve its SignDate when re-signing that same entitlement. Freshness is checked on import and use against the configuration's cache lifetime.
+
+Set these on the destination server:
+
+| Environment setting | Effect |
+|---|---|
+| LICENSE_SERVER_REQUIRE_ML_DSA=true | Requires the signed ML-DSA configuration and enables only ML-DSA responses. This setting takes precedence over the two response flags. |
+| LICENSE_SERVER_ML_DSA_CONFIG_ROOT | Trusted configuration issuer public key PEM text. |
+
+Start the server with the signed configuration:
+
+~~~sh
+dotnet LicenseServer.dll -config-file license-server-config.txt
+~~~
+
+For a mixed rollout, use the signed ML-DSA configuration and entitlements with LICENSE_SERVER_REQUIRE_ML_DSA=false, LICENSE_SERVER_ENABLE_RSA=true and LICENSE_SERVER_ENABLE_ML_DSA=true. Existing clients can keep requesting RSA StringSign responses and verifying with the same local RSA public key. ML-DSA clients use the local ML-DSA public key and request LicenseFormat=MLDsaV1. The ML-DSA configuration runs entirely offline, loads entitlements from configured folders or verified stored uploads, and leaves legacy upstream response caches out of this trust chain. Existing RSA configurations and their import and response paths remain available when strict mode is disabled.
+
+Issuer packages are JSON with a format, a Base64 payload and a Base64 signature. The formats are MLDsaOfflineConfigV1 and MLDsaOfflineLicenseV1. The UTF-8 bytes of the format name are used as the ML-DSA signing context, and the payload is the exact UTF-8 bytes of the issuer's JSON input. This separates package signatures from the MLDsaV1 client response signature.
