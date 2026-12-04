@@ -25,7 +25,6 @@ namespace LicenseServer.Tests
             using var root = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
             using var publisherMlDsa = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
             using var serverMlDsa = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
-            var signing = LocalSigningPolicy.FromMlDsaKey(true, serverMlDsa.ExportPkcs8PrivateKeyPem());
             var file = FileWith(3, Now - 10, "from-publisher");
             var legacy = Open(file);
             Assert.Null(legacy.Change(key, "local-assignment", false));
@@ -36,13 +35,28 @@ namespace LicenseServer.Tests
                 ValidUntil = policy.ValidUntil, RSAPublicKey = policy.RSAPublicKey,
                 MlDsaPublisherId = "test-publisher",
                 MlDsaPublisherKey = publisherMlDsa.ExportSubjectPublicKeyInfoPem(),
+                EnableMlDsaResponses = true,
+                MlDsaServerPrivateKey = serverMlDsa.ExportPkcs8PrivateKeyPem(),
                 MlDsaServerPublicKey = serverMlDsa.ExportSubjectPublicKeyInfoPem(),
+                ServerKey = policy.ServerKey,
                 OfflineRsaServerPublicKey = server.ToXmlString(false)
             };
             var configuration = OfflinePackage.Sign(JsonConvert.SerializeObject(nextPolicy),
                 OfflinePackage.ConfigFormat, root.ExportPkcs8PrivateKeyPem());
             Assert.Throws<InvalidDataException>(() => OfflinePackage.ReadConfiguration(configuration, nextPolicy.MlDsaPublisherKey));
             var trust = OfflinePackage.ReadConfiguration(configuration, root.ExportSubjectPublicKeyInfoPem());
+            var signing = LocalSigningPolicy.FromConfiguration(trust.Configuration);
+            trust.ValidateResponseKeys(signing);
+            Assert.True(signing.RsaEnabled);
+            Assert.True(signing.MlDsaEnabled);
+
+            var wrongResponseKey = LocalSigningPolicy.FromMlDsaKey(true, publisherMlDsa.ExportPkcs8PrivateKeyPem());
+            Assert.Throws<InvalidDataException>(() => trust.ValidateResponseKeys(wrongResponseKey));
+
+            var strictSigning = LocalSigningPolicy.FromConfiguration(trust.Configuration, requireMlDsa: true);
+            trust.ValidateResponseKeys(strictSigning);
+            Assert.False(strictSigning.RsaEnabled);
+            Assert.True(strictSigning.MlDsaEnabled);
 
             var licensePath = Path.Combine(directory.FullName, "license.skm");
             var rsaSource = File.ReadAllText(licensePath);
@@ -65,7 +79,6 @@ namespace LicenseServer.Tests
             Assert.True(Helpers.LoadLicenseFromFile(cache, new ConcurrentDictionary<LAKey, string>(), licensePath,
                 null, 30, out var error, trust), error);
 
-            trust.Configuration.ServerKey = policy.ServerKey;
             var migrated = new NodeLockedAssignments(DatabasePath, trust.Configuration, cache.Values, errors);
             Assert.Empty(errors);
             var rsa = JObject.Parse(migrated.SignedResponse(key, false, "local-assignment", null));

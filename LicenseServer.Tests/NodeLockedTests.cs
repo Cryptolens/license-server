@@ -537,15 +537,28 @@ namespace LicenseServer.Tests
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
             Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
-            Assert.Equal(0x9f, current[0]);
+            var reader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
+            Assert.Equal(17, reader.ReadArrayHeader());
 
-            // The trailing fields in this fixture each occupy a single byte.
             LicenseServerConfiguration ReadEarlierContract(int fieldCount)
             {
-                var earlier = current.Take(current.Length - (15 - fieldCount)).ToArray();
+                var earlierReader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
+                earlierReader.ReadArrayHeader();
+                var start = (int)earlierReader.Consumed;
+                for (var field = 0; field < fieldCount; field++)
+                    earlierReader.Skip();
+
+                // The earlier contracts use a one-byte array header.
+                var length = (int)earlierReader.Consumed - start;
+                var earlier = new byte[1 + length];
                 earlier[0] = (byte)(0x90 + fieldCount);
+                Array.Copy(current, start, earlier, 1, length);
                 return ReadSignedConfiguration(earlier);
             }
+
+            var beforeMlDsa = ReadEarlierContract(15);
+            Assert.False(beforeMlDsa.EnableMlDsaResponses);
+            Assert.Null(beforeMlDsa.MlDsaServerPrivateKey);
 
             var beforeRetention = ReadEarlierContract(14);
             Assert.Null(beforeRetention.LogRetentionDays);

@@ -2,7 +2,6 @@ using System;
 #if NET10_0_OR_GREATER
 // The .NET 10 ML-DSA API is experimental. Restrict its use to the opt-in pilot.
 #pragma warning disable SYSLIB5006
-using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
@@ -16,7 +15,6 @@ namespace LicenseServer
         internal const string Format = "MLDsaV1";
         internal const string RsaSetting = "LICENSE_SERVER_ENABLE_RSA";
         internal const string MlDsaSetting = "LICENSE_SERVER_ENABLE_ML_DSA";
-        internal const string KeyFileSetting = "LICENSE_SERVER_ML_DSA_KEY_FILE";
 
         private readonly bool rsaEnabled;
         private readonly Func<string, string> signer;
@@ -32,21 +30,21 @@ namespace LicenseServer
         internal bool RsaEnabled => rsaEnabled;
         internal string KeyId { get; }
 
-        internal static LocalSigningPolicy FromEnvironment(bool requireMlDsa = false)
+        internal static LocalSigningPolicy FromConfiguration(LicenseServerConfiguration configuration, bool requireMlDsa = false)
         {
             var rsaEnabled = !requireMlDsa && ReadSetting(RsaSetting, true);
-            if (!requireMlDsa && !ReadSetting(MlDsaSetting, false))
+            if (!requireMlDsa && !ReadSetting(MlDsaSetting, configuration?.EnableMlDsaResponses == true))
                 return new LocalSigningPolicy(rsaEnabled, null);
 
 #if NET10_0_OR_GREATER
             if (!MLDsa.IsSupported)
                 throw new InvalidOperationException("The operating system cryptographic provider does not support ML-DSA.");
 
-            var keyPath = Environment.GetEnvironmentVariable(KeyFileSetting);
-            if (string.IsNullOrWhiteSpace(keyPath))
-                throw new InvalidOperationException(KeyFileSetting + " must point to an ML-DSA-44 private key in PEM format.");
+            var privateKey = configuration?.MlDsaServerPrivateKey;
+            if (string.IsNullOrWhiteSpace(privateKey))
+                throw new InvalidOperationException("The signed configuration must supply an ML-DSA-44 response private key.");
 
-            return FromMlDsaKey(rsaEnabled, File.ReadAllText(keyPath));
+            return FromMlDsaKey(rsaEnabled, privateKey);
 #else
             throw new InvalidOperationException("ML-DSA license signing requires the .NET 10 License Server build.");
 #endif

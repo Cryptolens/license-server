@@ -14,9 +14,8 @@ namespace LicenseServer
     {
         internal const string ConfigFormat = "MLDsaOfflineConfigV1";
         internal const string LicenseFormat = "MLDsaOfflineLicenseV1";
-        internal const string RootFileSetting = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT_FILE";
+        internal const string RootSetting = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT";
         internal const string StrictSetting = "LICENSE_SERVER_REQUIRE_ML_DSA";
-        internal const string RsaKeyFileSetting = "LICENSE_SERVER_OFFLINE_RSA_KEY_FILE";
 
         // Public keys used for verification come from an installation trust anchor or an already verified configuration.
         internal LicenseServerConfiguration Configuration { get; private set; }
@@ -56,7 +55,7 @@ namespace LicenseServer
                 (!config.LocalFloatingServer && !config.AllowLocalNodeLockedActivations) ||
                 config.Port < 1 || config.Port > 65535 || config.LogRetentionDays < 0 ||
                 config.ReassignmentCooldownDays < 0 || !string.IsNullOrEmpty(config.PathToConfigFile) ||
-                !string.IsNullOrEmpty(config.ServerKey) || !string.IsNullOrEmpty(config.WebAPILogAccessToken) ||
+                !string.IsNullOrEmpty(config.WebAPILogAccessToken) ||
                 string.IsNullOrWhiteSpace(config.MlDsaPublisherId) || config.MlDsaPublisherId.Length > 256)
             {
                 throw new InvalidDataException("An ML-DSA configuration must authorize offline assignments and include a valid port, cache lifetime and publisher ID.");
@@ -72,7 +71,7 @@ namespace LicenseServer
             if (config.LogRetentionDays == 0) config.LogRetentionDays = null;
         }
 
-        internal void BindLocalKeys(LocalSigningPolicy signing)
+        internal void ValidateResponseKeys(LocalSigningPolicy signing)
         {
             if (signing.MlDsaEnabled && !string.Equals(signing.KeyId, PublicKeyId(Configuration.MlDsaServerPublicKey), StringComparison.Ordinal))
                 throw new InvalidDataException("The ML-DSA signing key does not match the key authorized by the signed configuration.");
@@ -81,22 +80,17 @@ namespace LicenseServer
             if (string.IsNullOrWhiteSpace(Configuration.OfflineRsaServerPublicKey))
                 throw new InvalidDataException("The configuration must authorize a local RSA response key when RSA responses are enabled.");
 
-            var keyPath = Environment.GetEnvironmentVariable(RsaKeyFileSetting);
-            if (string.IsNullOrWhiteSpace(keyPath))
-                throw new InvalidDataException(RsaKeyFileSetting + " must point to the legacy RSA private key XML.");
-
-            var privateKey = File.ReadAllText(keyPath);
+            if (string.IsNullOrWhiteSpace(Configuration.ServerKey))
+                throw new InvalidDataException("The signed configuration must supply an RSA response private key when RSA responses are enabled.");
             using (var rsa = new RSACryptoServiceProvider())
             {
-                rsa.FromXmlString(privateKey);
+                rsa.FromXmlString(Configuration.ServerKey);
                 if (rsa.ToXmlString(false) != ReadRsaPublicKey(Configuration.OfflineRsaServerPublicKey))
                     throw new InvalidDataException("The RSA signing key does not match the key authorized by the signed configuration.");
 
                 // Exercise private-key signing because the CSP's PublicOnly property varies by platform.
                 rsa.SignData(Encoding.UTF8.GetBytes("Devolens offline RSA startup"), "SHA256");
             }
-
-            Configuration.ServerKey = privateKey;
         }
 
         private static string ReadRsaPublicKey(string xml)

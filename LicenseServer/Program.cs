@@ -133,6 +133,7 @@ namespace LicenseServer
             DateTimeOffset? signedConfigurationExpiry = null;
             int? logRetentionDays = null;
             OfflineFeatureEventsUntil = null;
+            LicenseServerConfiguration signedConfiguration = null;
             LicenseServerConfiguration namedPolicy = null;
             int signedCacheLength = 0;
 
@@ -190,10 +191,10 @@ namespace LicenseServer
                 {
                     try
                     {
-                        var rootPath = Environment.GetEnvironmentVariable(OfflinePackage.RootFileSetting);
-                        if (string.IsNullOrWhiteSpace(rootPath))
-                            throw new InvalidDataException(OfflinePackage.RootFileSetting + " must point to the trusted configuration signing public key.");
-                        OfflineTrust = OfflinePackage.ReadConfiguration(configString, File.ReadAllText(rootPath));
+                        var trustedRootPem = Environment.GetEnvironmentVariable(OfflinePackage.RootSetting);
+                        if (string.IsNullOrWhiteSpace(trustedRootPem))
+                            throw new InvalidDataException(OfflinePackage.RootSetting + " must contain the trusted configuration signing public key in PEM format.");
+                        OfflineTrust = OfflinePackage.ReadConfiguration(configString, trustedRootPem);
                         config = OfflineTrust.Configuration;
                     }
                     catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException ||
@@ -235,6 +236,7 @@ namespace LicenseServer
                 }
                 else
                 {
+                    signedConfiguration = config;
                     signedConfigurationExpiry = config.ValidUntil;
                     logRetentionDays = config.LogRetentionDays;
                     if (config.AllowOfflineFeatureEvents) OfflineFeatureEventsUntil = config.ValidUntil;
@@ -497,12 +499,8 @@ namespace LicenseServer
 
             try
             {
-                LocalSigning = LocalSigningPolicy.FromEnvironment(strictMlDsa);
-                if (OfflineTrust != null)
-                {
-                    OfflineTrust.BindLocalKeys(LocalSigning);
-                    RSAServerKey = OfflineTrust.Configuration.ServerKey;
-                }
+                LocalSigning = LocalSigningPolicy.FromConfiguration(signedConfiguration, strictMlDsa);
+                OfflineTrust?.ValidateResponseKeys(LocalSigning);
                 MlDsaPublisherCacheDays = Math.Min(cacheLength, signedCacheLength);
                 if (LocalSigning.MlDsaEnabled && (!signedConfigurationExpiry.HasValue || cacheLength <= 0 ||
                     signedCacheLength <= 0 || (!localFloatingServer && namedPolicy == null)))
