@@ -68,6 +68,30 @@ namespace LicenseServer.Tests
         private long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         [Fact]
+        public void SameLocalAssignmentSupportsLegacyRsaAndMlDsaClients()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var mlDsaKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var signing = LocalSigningPolicy.FromMlDsaKey(true, mlDsaKey.ExportPkcs8PrivateKeyPem());
+#pragma warning restore SYSLIB5006
+            var assignments = Open(FileWith(1, Now - 10, "machine-a"));
+            var rsa = JObject.Parse(assignments.SignedResponse(key, false, "machine-a", null));
+            Assert.True(server.VerifyData(Convert.FromBase64String((string)rsa["LicenseKey"]),
+                Convert.FromBase64String((string)rsa["Signature"]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+
+            var pqc = JObject.Parse(assignments.SignedResponse(key, false, "machine-a", null, mlDsaSigner: signing.Sign));
+            var payload = Convert.FromBase64String((string)pqc["signedPayload"]);
+            Assert.True(mlDsaKey.VerifyData(payload, Convert.FromBase64String((string)pqc["signature"])));
+            Assert.Equal("machine-a", (string)JObject.Parse(Encoding.UTF8.GetString(payload))["license"]["ActivatedMachines"][0]["Mid"]);
+        }
+
+        [Fact]
         public void LicenseCardsShowCurrentUsersForEachEnabledModeAfterRestart()
         {
             var file = FileWith(0, Now - 5);

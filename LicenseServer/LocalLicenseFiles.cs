@@ -19,10 +19,11 @@ namespace LicenseServer
         private readonly NodeLockedAssignments named;
         private readonly ActivityLog activity;
         private readonly string publisherKey;
+        private readonly OfflinePackage offlineTrust;
         private readonly int cacheDays;
         private readonly DateTimeOffset? configurationExpiry;
 
-        internal bool CanImport => !string.IsNullOrWhiteSpace(publisherKey) && cacheDays > 0 && configurationExpiry > DateTimeOffset.UtcNow;
+        internal bool CanImport => (offlineTrust != null || !string.IsNullOrWhiteSpace(publisherKey)) && cacheDays > 0 && configurationExpiry > DateTimeOffset.UtcNow;
         internal IReadOnlyDictionary<LAKeyGeneral, string> Unavailable => unavailable;
         internal bool Manages(LAKeyGeneral key) => managed.Contains(key);
         internal bool IsUploaded(LAKeyGeneral key) => stored.ContainsKey(key) && !folders.ContainsKey(key);
@@ -32,13 +33,14 @@ namespace LicenseServer
 
         internal LocalLicenseFiles(string databasePath, Dictionary<LAKey, LAResult> cache, NodeLockedAssignments named,
             string publisherKey, int cacheDays, DateTimeOffset? configurationExpiry, ActivityLog activity = null,
-            ISet<string> configuredSources = null)
+            ISet<string> configuredSources = null, OfflinePackage offlineTrust = null)
         {
             this.cache = cache;
             this.activity = activity ?? new ActivityLog(databasePath);
             if (activity == null) this.activity.Initialize();
             this.named = named;
             this.publisherKey = publisherKey;
+            this.offlineTrust = offlineTrust;
             this.cacheDays = cacheDays;
             this.configurationExpiry = configurationExpiry;
             connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
@@ -180,7 +182,7 @@ namespace LicenseServer
             string contents;
             using (var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true))
                 contents = reader.ReadToEnd();
-            if (!Helpers.TryReadLicenseFile(contents, filename, publisherKey, cacheDays, out format, out entry, out var error))
+            if (!Helpers.TryReadLicenseFile(contents, filename, publisherKey, cacheDays, out format, out entry, out var error, offlineTrust))
                 return error;
             if (entry.SignDate > DateTime.UtcNow || (format.SignMethod == 0 && entry.LicenseKey.RawResponse != null))
                 return "The license does not have a usable publisher signature.";
@@ -217,10 +219,22 @@ namespace LicenseServer
                 command.Parameters.AddWithValue("$name", filename);
                 command.Parameters.AddWithValue("$content", bytes);
                 command.Parameters.AddWithValue("$signed", entry.SignDate.Ticks);
+                bool replaceUnverified = false;
+                if (offlineTrust != null)
+                {
+                    // A legacy or rotated signature may be replaced without restarting the license's freshness period.
+                    command.CommandText = @"SELECT content FROM local_license_files
+                        WHERE product_id=$product AND license_key=$key AND signed_at=$signed";
+                    if (command.ExecuteScalar() is byte[] previous && !previous.SequenceEqual(bytes))
+                        replaceUnverified = Read(previous, filename, out _, out _) != null;
+                }
+
+                command.Parameters.AddWithValue("$replaceUnverified", replaceUnverified);
                 command.CommandText = @"INSERT INTO local_license_files(product_id,license_key,filename,content,signed_at)
                     VALUES($product,$key,$name,$content,$signed) ON CONFLICT(product_id,license_key)
                     DO UPDATE SET filename=excluded.filename,content=excluded.content,signed_at=excluded.signed_at
-                    WHERE signed_at IS NULL OR signed_at < excluded.signed_at OR content = excluded.content";
+                    WHERE signed_at IS NULL OR signed_at < excluded.signed_at OR content = excluded.content
+                        OR (signed_at = excluded.signed_at AND $replaceUnverified = 1)";
                 if (command.ExecuteNonQuery() == 0) return "Replace this license with a more recently signed file.";
                 if (named != null)
                 {

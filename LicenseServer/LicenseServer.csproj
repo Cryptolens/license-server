@@ -55,6 +55,8 @@
   <ItemGroup>
     <Compile Include="Config.cs" />
     <Compile Include="Helpers.cs" />
+    <Compile Include="LocalSigningPolicy.cs" />
+    <Compile Include="OfflinePackage.cs" />
     <Compile Include="LicenseAndActivation.cs" />
     <Compile Include="LicenseKeyPI.cs" />
     <Compile Include="Program.cs" />
