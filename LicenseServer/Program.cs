@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2019 - 2023 Cryptolens AB
  * To use the license server, a separate subscription is needed. 
  * Pricing information can be found on the following page: https://cryptolens.io/products/license-server/
@@ -89,6 +89,8 @@ namespace LicenseServer
         public static string RSAServerKey = "";
         internal static int MlDsaPublisherCacheDays { get; private set; }
         internal static OfflinePackage OfflineTrust { get; private set; }
+        internal static OnlinePublisherTrust OnlineTrust { get; private set; }
+        internal static bool MlDsaOnlyOnline { get; private set; }
         internal static LocalSigningPolicy LocalSigning { get; private set; } = new LocalSigningPolicy(true, null);
         public static string RSAPublicKey = "";
         public static string pathToCacheFolder = "";
@@ -148,10 +150,17 @@ namespace LicenseServer
             var useEnvironmentConfig = !hasConfigFile && string.IsNullOrEmpty(ConfigurationFromCryptolens) &&
                 !string.IsNullOrEmpty(environmentConfig);
             bool strictMlDsa;
+            bool requireOnlineMlDsaConfig;
             OfflineTrust = null;
+            OnlineTrust = null;
+            MlDsaOnlyOnline = false;
+            LocalFiles = null;
             try
             {
                 strictMlDsa = LocalSigningPolicy.ReadSetting(OfflinePackage.StrictSetting, false);
+                requireOnlineMlDsaConfig = LocalSigningPolicy.ReadSetting(OfflinePackage.RequireOnlineConfigSetting, false);
+                if (strictMlDsa && requireOnlineMlDsaConfig)
+                    throw new InvalidOperationException("Strict offline ML-DSA and required online ML-DSA configuration cannot be enabled together.");
             }
             catch (InvalidOperationException ex)
             {
@@ -159,7 +168,7 @@ namespace LicenseServer
                 return;
             }
 
-            var requireSignedConfig = hasConfigFile || useEnvironmentConfig || strictMlDsa;
+            var requireSignedConfig = hasConfigFile || useEnvironmentConfig || strictMlDsa || requireOnlineMlDsaConfig;
             if (requireSignedConfig || !string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || hasConfigArgument)
             {
                 var configString = ConfigurationFromCryptolens;
@@ -194,14 +203,15 @@ namespace LicenseServer
                         var trustedRootPem = Environment.GetEnvironmentVariable(OfflinePackage.RootSetting);
                         if (string.IsNullOrWhiteSpace(trustedRootPem))
                             throw new InvalidDataException(OfflinePackage.RootSetting + " must contain the trusted configuration signing public key in PEM format.");
-                        OfflineTrust = OfflinePackage.ReadConfiguration(configString, trustedRootPem);
-                        config = OfflineTrust.Configuration;
+                        config = OfflinePackage.ReadSignedConfiguration(configString, trustedRootPem,
+                            strictMlDsa, requireOnlineMlDsaConfig, out var offlineTrust);
+                        OfflineTrust = offlineTrust;
                     }
                     catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException ||
                         ex is FormatException || ex is InvalidOperationException || ex is System.Security.Cryptography.CryptographicException ||
                         ex is Newtonsoft.Json.JsonException || ex is InvalidDataException || ex is System.Xml.XmlException)
                     {
-                        FailStartup("Could not verify the offline configuration: " + ex.Message);
+                        FailStartup("Could not verify the ML-DSA configuration: " + ex.Message);
                         return;
                     }
                 }
@@ -210,6 +220,12 @@ namespace LicenseServer
                     if (strictMlDsa)
                     {
                         FailStartup("Strict ML-DSA requires an ML-DSA-signed offline configuration.");
+                        return;
+                    }
+
+                    if (requireOnlineMlDsaConfig)
+                    {
+                        FailStartup("This server requires an ML-DSA-signed online configuration.");
                         return;
                     }
 
@@ -237,6 +253,7 @@ namespace LicenseServer
                 else
                 {
                     signedConfiguration = config;
+                    MlDsaOnlyOnline = config.MlDsaOnlyOnline;
                     signedConfigurationExpiry = config.ValidUntil;
                     logRetentionDays = config.LogRetentionDays;
                     if (config.AllowOfflineFeatureEvents) OfflineFeatureEventsUntil = config.ValidUntil;
@@ -502,6 +519,14 @@ namespace LicenseServer
                 LocalSigning = LocalSigningPolicy.FromConfiguration(signedConfiguration, strictMlDsa);
                 OfflineTrust?.ValidateResponseKeys(LocalSigning);
                 MlDsaPublisherCacheDays = Math.Min(cacheLength, signedCacheLength);
+                if (!string.IsNullOrEmpty(signedConfiguration?.OnlineMlDsaPublisherKey))
+                {
+                    if (OfflineTrust != null || !attemptToRefresh || MlDsaPublisherCacheDays <= 0)
+                        throw new InvalidOperationException("Online ML-DSA refresh requires online mode and a positive cache length.");
+
+                    OnlineTrust = new OnlinePublisherTrust(signedConfiguration.OnlineMlDsaPublisherKey,
+                        MlDsaPublisherCacheDays, signedConfiguration.ValidUntil);
+                }
                 if (LocalSigning.MlDsaEnabled && (!signedConfigurationExpiry.HasValue || cacheLength <= 0 ||
                     signedCacheLength <= 0 || (!localFloatingServer && namedPolicy == null)))
                 {
@@ -518,7 +543,7 @@ namespace LicenseServer
 
             var dataDirectory = string.IsNullOrWhiteSpace(pathToCacheFolder)
                 ? Directory.GetCurrentDirectory() : Path.GetFullPath(pathToCacheFolder);
-            var enableFileManagement = signedConfigurationExpiry.HasValue && cacheLength > 0
+            var enableFileManagement = !MlDsaOnlyOnline && signedConfigurationExpiry.HasValue && cacheLength > 0
                 && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LICENSE_SERVER_ADMIN_PASSWORD"));
             var databasePath = Path.Combine(dataDirectory, "license-service.sqlite");
             var needsLicenseStore = localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
@@ -546,8 +571,11 @@ namespace LicenseServer
                         NamedAssignments = new NodeLockedAssignments(databasePath, namedPolicy, licenseCache.Values, LicenseFileErrors, Activity);
                         WriteMessage("Offline named-user and device assignments enabled.");
                     }
-                    LocalFiles = new LocalLicenseFiles(databasePath, licenseCache, NamedAssignments, RSAPublicKey,
-                        Math.Min(cacheLength, signedCacheLength), signedConfigurationExpiry, Activity, activationSources, OfflineTrust);
+                    if (!MlDsaOnlyOnline)
+                    {
+                        LocalFiles = new LocalLicenseFiles(databasePath, licenseCache, NamedAssignments, RSAPublicKey,
+                            Math.Min(cacheLength, signedCacheLength), signedConfigurationExpiry, Activity, activationSources, OfflineTrust);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -612,7 +640,8 @@ namespace LicenseServer
 
             }
 
-            if (cacheLength > 0 && OfflineTrust == null)
+            // ML-DSA-only refresh uses the verified in-memory publisher cache.
+            if (cacheLength > 0 && OfflineTrust == null && !MlDsaOnlyOnline)
             {
                 WriteMessage(Helpers.LoadFromLocalCache(licenseCache, WriteMessage, pathToCacheFolder));
                 try
@@ -702,6 +731,12 @@ namespace LicenseServer
                     ? FeatureEvents.Register(Activity, activity, form, method == APIMethod.RegisterEvents, OfflineFeatureEventsUntil)
                     : Helpers.ErrorResponse("Submit feature events using POST.");
                 Helpers.ReturnResponse(response, context, activity);
+                return;
+            }
+
+            if (MlDsaOnlyOnline && method == APIMethod.Unknown)
+            {
+                Helpers.ReturnResponse(Helpers.ErrorResponse("This API method is unavailable in ML-DSA-only online mode."), context, activity);
                 return;
             }
 

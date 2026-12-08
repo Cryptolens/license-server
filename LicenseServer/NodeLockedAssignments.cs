@@ -150,6 +150,25 @@ namespace LicenseServer
             else files[key] = entry;
         }
 
+        internal string SetOnlinePublisherLicense(LAKeyGeneral key, LAResult entry)
+        {
+            if (entry?.OnlinePublisherPayload == null)
+            {
+                if (TryGetFile(key, out var current) && current.OnlinePublisherPayload != null) SetFile(key, null);
+                return null;
+            }
+
+            using (var connection = Open())
+            using (var transaction = connection.BeginTransaction(deferred: false))
+            {
+                var error = RegisterFile(connection, transaction, key, entry);
+                if (error != null) return error;
+                transaction.Commit();
+                SetFile(key, entry);
+                return null;
+            }
+        }
+
         internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating,
             ActivityEvent entry = null, Func<string, string> mlDsaSigner = null)
         {

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2019 - 2023 Cryptolens AB
  * To use the license server, a separate subscription is needed. 
  * Pricing information can be found on the following page: https://cryptolens.io/products/license-server/
@@ -74,9 +74,22 @@ namespace LicenseServer
             }
 
             var named = Program.NamedAssignments;
-            var signingError = Program.LocalSigning.ValidateRequest(nvc.Get("LicenseFormat"), out var useMlDsa);
+            var identity = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
+            var managedFile = Program.LocalFiles?.Manages(identity) == true;
+            var onlineTrust = attemptToRefresh ? Program.OnlineTrust : null;
+            var requestedFormat = nvc.Get("LicenseFormat");
+            bool localFloatingRequest = localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0);
+            if (onlineTrust != null && !managedFile && named == null && !localFloatingRequest &&
+                string.Equals(requestedFormat, LocalSigningPolicy.Format, StringComparison.Ordinal))
+            {
+                activity.Source = "forwarded";
+                Reply(onlineTrust.Relay(newRequest, stream, identity));
+                return null;
+            }
+
+            var signingError = Program.LocalSigning.ValidateRequest(requestedFormat, out var useMlDsa);
             if (signingError == null && (useMlDsa || Program.OfflineTrust != null) &&
-                ((named == null && !(localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0))) ||
+                ((named == null && !localFloatingRequest) ||
                     (method == APIMethod.Activate && floatingTimeInterval > 0 && !localFloatingServer)))
             {
                 signingError = "The requested response requires a locally managed license.";
@@ -100,8 +113,6 @@ namespace LicenseServer
 
             var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = Math.Abs(signMethod-1) };
 
-            var identity = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
-            var managedFile = Program.LocalFiles?.Manages(identity) == true;
             if (managedFile)
             {
                 if (!licenseCache.TryGetValue(key, out result) && !licenseCache.TryGetValue(keyAlt, out result))
@@ -132,6 +143,21 @@ namespace LicenseServer
                     return message;
                 }
             }
+
+            if (onlineTrust != null && useMlDsa && !managedFile)
+            {
+                // Refresh with GetKey so assigning a local seat does not activate a device in the hosted API.
+                var error = onlineTrust.Refresh(newRequest, nvc, identity, out result);
+                if (error == null)
+                    error = named?.SetOnlinePublisherLicense(identity, result);
+                if (error != null)
+                {
+                    named?.SetOnlinePublisherLicense(identity, null);
+                    Reply(ErrorResponse(error));
+                    return error;
+                }
+            }
+
             if (named != null)
             {
                 string error = null;
@@ -435,11 +461,12 @@ namespace LicenseServer
         internal static string SignLocalResponse(LAResult result, List<ActivationDataPIV3> machines, string signingKey,
             bool preservePublisherFields = false, Func<string, string> mlDsaSigner = null)
         {
-            if (result.OfflinePublisherPayload != null || (preservePublisherFields && result.LicenseKey.RawResponse != null))
+            var verifiedPayload = result.OfflinePublisherPayload ?? result.OnlinePublisherPayload;
+            if (verifiedPayload != null || (preservePublisherFields && result.LicenseKey.RawResponse != null))
             {
-                var publisherJson = result.OfflinePublisherPayload ??
+                var publisherJson = verifiedPayload ??
                     Encoding.UTF8.GetString(Convert.FromBase64String(result.LicenseKey.RawResponse.LicenseKey));
-                var payload = mlDsaSigner == null && result.OfflinePublisherPayload == null
+                var payload = mlDsaSigner == null && verifiedPayload == null
                     ? Newtonsoft.Json.Linq.JObject.Parse(publisherJson)
                     : JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(publisherJson,
                         new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
@@ -731,7 +758,7 @@ namespace LicenseServer
             return true;
         }
 
-        internal static LAResult ReadOfflineLicenseClaims(string payload, int? cacheDays)
+        internal static LAResult ReadOfflineLicenseClaims(string payload, int? cacheDays, TimeSpan allowedFutureSkew = default)
         {
             var fields = OfflinePackage.Parse(payload);
             var devices = fields["ActivatedMachines"];
@@ -748,7 +775,7 @@ namespace LicenseServer
                 throw new InvalidDataException("The signed entitlement identity or machine limit is invalid.");
 
             var age = DateTime.UtcNow - license.SignDate;
-            if (age < TimeSpan.Zero || (cacheDays.HasValue && age.TotalDays >= cacheDays.Value))
+            if (age < -allowedFutureSkew || (cacheDays.HasValue && age.TotalDays >= cacheDays.Value))
                 throw new InvalidDataException("The license file needs a current ML-DSA publisher signature.");
 
             return new LAResult

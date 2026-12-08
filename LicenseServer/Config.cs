@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2019 - 2023 Cryptolens AB
  * To use the license server, a separate subscription is needed. 
  * Pricing information can be found on the following page: https://cryptolens.io/products/license-server/
@@ -62,6 +62,13 @@ namespace LicenseServer
         public bool EnableMlDsaResponses { get; set; }
         [Key(16)]
         public string MlDsaServerPrivateKey { get; set; }
+        [Key(17)]
+        public string OnlineMlDsaPublisherKey { get; set; }
+
+        // Set only after verifying the dedicated online configuration format.
+        [IgnoreMember]
+        [Newtonsoft.Json.JsonIgnore]
+        internal bool MlDsaOnlyOnline { get; set; }
 
         // Only the authenticated offline JSON format carries these fields.
         [IgnoreMember]

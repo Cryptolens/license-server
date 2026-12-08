@@ -534,11 +534,13 @@ namespace LicenseServer.Tests
         {
             Assert.False(policy.AllowOfflineFeatureEvents);
             policy.AllowOfflineFeatureEvents = true;
+            policy.OnlineMlDsaPublisherKey = "fixture-publisher-key";
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
             Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
             var reader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
-            Assert.Equal(17, reader.ReadArrayHeader());
+            Assert.Equal(18, reader.ReadArrayHeader());
+            Assert.Equal("fixture-publisher-key", ReadSignedConfiguration(current).OnlineMlDsaPublisherKey);
 
             LicenseServerConfiguration ReadEarlierContract(int fieldCount)
             {
@@ -548,13 +550,16 @@ namespace LicenseServer.Tests
                 for (var field = 0; field < fieldCount; field++)
                     earlierReader.Skip();
 
-                // The earlier contracts use a one-byte array header.
                 var length = (int)earlierReader.Consumed - start;
-                var earlier = new byte[1 + length];
-                earlier[0] = (byte)(0x90 + fieldCount);
-                Array.Copy(current, start, earlier, 1, length);
+                var headerLength = fieldCount < 16 ? 1 : 3;
+                var earlier = new byte[headerLength + length];
+                earlier[0] = fieldCount < 16 ? (byte)(0x90 + fieldCount) : (byte)0xdc;
+                if (headerLength == 3) earlier[2] = (byte)fieldCount;
+                Array.Copy(current, start, earlier, headerLength, length);
                 return ReadSignedConfiguration(earlier);
             }
+
+            Assert.Null(ReadEarlierContract(17).OnlineMlDsaPublisherKey);
 
             var beforeMlDsa = ReadEarlierContract(15);
             Assert.False(beforeMlDsa.EnableMlDsaResponses);

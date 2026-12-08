@@ -13,9 +13,12 @@ namespace LicenseServer
     internal sealed class OfflinePackage
     {
         internal const string ConfigFormat = "MLDsaOfflineConfigV1";
+        internal const string OnlineConfigFormat = "MLDsaOnlineConfigV1";
+        internal const string MlDsaOnlyOnlineConfigFormat = "MLDsaOnlyOnlineConfigV1";
         internal const string LicenseFormat = "MLDsaOfflineLicenseV1";
         internal const string RootSetting = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT";
         internal const string StrictSetting = "LICENSE_SERVER_REQUIRE_ML_DSA";
+        internal const string RequireOnlineConfigSetting = "LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG";
 
         // Public keys used for verification come from an installation trust anchor or an already verified configuration.
         internal LicenseServerConfiguration Configuration { get; private set; }
@@ -27,15 +30,77 @@ namespace LicenseServer
 
         internal static OfflinePackage ReadConfiguration(string envelope, string rootPem)
         {
+            return ReadOfflineConfiguration(ReadEnvelope(envelope), rootPem);
+        }
+
+        private static OfflinePackage ReadOfflineConfiguration(JObject envelope, string rootPem)
+        {
             var json = Verify(envelope, ConfigFormat, rootPem);
             var configuration = Parse(json).ToObject<LicenseServerConfiguration>();
             ValidateConfiguration(configuration);
             return new OfflinePackage { Configuration = configuration };
         }
 
+        internal static LicenseServerConfiguration ReadSignedConfiguration(string text, string rootPem,
+            bool requireOfflineConfig, bool requireOnlineConfig, out OfflinePackage offlineTrust)
+        {
+            var envelope = ReadEnvelope(text);
+            var format = (string)envelope["format"];
+            offlineTrust = null;
+            var mlDsaOnlyOnline = format == MlDsaOnlyOnlineConfigFormat;
+            if ((format == OnlineConfigFormat || mlDsaOnlyOnline) && !requireOfflineConfig)
+            {
+                var json = Verify(envelope, format, rootPem);
+                var config = Parse(json).ToObject<LicenseServerConfiguration>();
+                if (config.OfflineMode || config.CacheLength <= 0 ||
+                    config.Port < 1 || config.Port > 65535 || config.ValidUntil <= DateTimeOffset.UtcNow ||
+                    config.LogRetentionDays < 0 || config.ReassignmentCooldownDays < 0 ||
+                    !string.IsNullOrEmpty(config.PathToConfigFile))
+                {
+                    throw new InvalidDataException("Online ML-DSA configuration requires online mode, a positive cache length, a valid port and a future expiry. External settings are disabled.");
+                }
+
+                ValidatePublicKey(config.OnlineMlDsaPublisherKey);
+                if (mlDsaOnlyOnline)
+                {
+                    ValidateMlDsaOnlyOnlineConfiguration(config);
+                    config.MlDsaOnlyOnline = true;
+                }
+
+                if (config.LogRetentionDays == 0) config.LogRetentionDays = null;
+                return config;
+            }
+
+            if (format == ConfigFormat && !requireOnlineConfig)
+            {
+                offlineTrust = ReadOfflineConfiguration(envelope, rootPem);
+                return offlineTrust.Configuration;
+            }
+
+            throw new InvalidDataException("The ML-DSA configuration format does not match the required server mode.");
+        }
+
+        private static void ValidateMlDsaOnlyOnlineConfiguration(LicenseServerConfiguration config)
+        {
+            if (!string.IsNullOrEmpty(config.RSAPublicKey) || !string.IsNullOrEmpty(config.ServerKey) ||
+                !string.IsNullOrEmpty(config.OfflineRsaServerPublicKey) ||
+                (config.ActivationFiles != null && config.ActivationFiles.Count > 0) ||
+                config.AllowLocalNodeLockedActivations || config.AllowOfflineFeatureEvents)
+            {
+                throw new InvalidDataException("ML-DSA-only online configuration cannot include RSA keys, activation files, local node-locked assignments or offline feature events.");
+            }
+
+            var hasResponseKey = !string.IsNullOrWhiteSpace(config.MlDsaServerPrivateKey);
+            if (config.LocalFloatingServer != config.EnableMlDsaResponses ||
+                config.LocalFloatingServer != hasResponseKey)
+            {
+                throw new InvalidDataException("ML-DSA-only online configuration requires a local response key for floating mode only.");
+            }
+        }
+
         internal string ReadEntitlement(string envelope)
         {
-            return Verify(envelope, LicenseFormat, Configuration.MlDsaPublisherKey);
+            return Verify(ReadEnvelope(envelope), LicenseFormat, Configuration.MlDsaPublisherKey);
         }
 
         internal static JObject Parse(string text)
@@ -55,7 +120,7 @@ namespace LicenseServer
                 (!config.LocalFloatingServer && !config.AllowLocalNodeLockedActivations) ||
                 config.Port < 1 || config.Port > 65535 || config.LogRetentionDays < 0 ||
                 config.ReassignmentCooldownDays < 0 || !string.IsNullOrEmpty(config.PathToConfigFile) ||
-                !string.IsNullOrEmpty(config.WebAPILogAccessToken) ||
+                !string.IsNullOrEmpty(config.WebAPILogAccessToken) || !string.IsNullOrEmpty(config.OnlineMlDsaPublisherKey) ||
                 string.IsNullOrWhiteSpace(config.MlDsaPublisherId) || config.MlDsaPublisherId.Length > 256)
             {
                 throw new InvalidDataException("An ML-DSA configuration must authorize offline assignments and include a valid port, cache lifetime and publisher ID.");
@@ -133,27 +198,33 @@ namespace LicenseServer
 #endif
         }
 
-        private static string Verify(string text, string format, string publicPem)
+        private static JObject ReadEnvelope(string text)
+        {
+            if (text == null || text.Length > LocalLicenseFiles.MaxFileBytes)
+                throw new InvalidDataException("A bounded ML-DSA package is required.");
+
+            return Parse(text);
+        }
+
+        private static string Verify(JObject envelope, string format, string publicPem)
         {
 #if NET10_0_OR_GREATER
-            if (text == null || text.Length > LocalLicenseFiles.MaxFileBytes || string.IsNullOrWhiteSpace(publicPem))
-                throw new InvalidDataException("A valid bounded ML-DSA package and a trusted public key are required.");
-
-            var envelope = Parse(text);
+            if (string.IsNullOrWhiteSpace(publicPem))
+                throw new InvalidDataException("A trusted ML-DSA public key is required.");
             if ((string)envelope["format"] != format)
-                throw new InvalidDataException("The signed object is not in the required offline format.");
+                throw new InvalidDataException("The signed object is not in the required ML-DSA format.");
 
             using (var key = ImportPublicKey(publicPem))
             {
                 var bytes = Convert.FromBase64String((string)envelope["payload"] ?? "");
                 var signature = Convert.FromBase64String((string)envelope["signature"] ?? "");
                 if (!key.VerifyData(bytes, signature, Encoding.UTF8.GetBytes(format)))
-                    throw new InvalidDataException("The offline ML-DSA signature could not be verified.");
+                    throw new InvalidDataException("The ML-DSA signature could not be verified.");
 
                 return new UTF8Encoding(false, true).GetString(bytes);
             }
 #else
-            throw new InvalidOperationException("Offline ML-DSA packages require the .NET 10 License Server build.");
+            throw new InvalidOperationException("ML-DSA packages require the .NET 10 License Server build.");
 #endif
         }
 
@@ -173,7 +244,7 @@ namespace LicenseServer
         }
 
 #if NET10_0_OR_GREATER
-        private static MLDsa ImportPublicKey(string pem)
+        internal static MLDsa ImportPublicKey(string pem)
         {
             if (!MLDsa.IsSupported)
                 throw new InvalidOperationException("The operating system cryptographic provider does not support ML-DSA.");

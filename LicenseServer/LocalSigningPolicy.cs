@@ -32,8 +32,12 @@ namespace LicenseServer
 
         internal static LocalSigningPolicy FromConfiguration(LicenseServerConfiguration configuration, bool requireMlDsa = false)
         {
-            var rsaEnabled = !requireMlDsa && ReadSetting(RsaSetting, true);
-            if (!requireMlDsa && !ReadSetting(MlDsaSetting, configuration?.EnableMlDsaResponses == true))
+            var mlDsaOnlyOnline = configuration?.MlDsaOnlyOnline == true;
+            var rsaEnabled = !requireMlDsa && !mlDsaOnlyOnline && ReadSetting(RsaSetting, true);
+            var mlDsaEnabled = requireMlDsa || (mlDsaOnlyOnline
+                ? configuration.EnableMlDsaResponses
+                : ReadSetting(MlDsaSetting, configuration?.EnableMlDsaResponses == true));
+            if (!mlDsaEnabled)
                 return new LocalSigningPolicy(rsaEnabled, null);
 
 #if NET10_0_OR_GREATER

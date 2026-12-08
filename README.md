@@ -405,6 +405,19 @@ The opt-in client sends a form POST to `/api/key/Activate` or `/api/key/GetKey` 
 
 Save the complete response to verify it offline. Existing publisher-signed `.skm` files and License Server configuration files use their RSA trust roots during this pilot.
 
+## Refreshing hosted ML-DSA licenses
+
+In the Devolens dashboard, select **Sign Online Configuration with ML-DSA**, turn off Offline Mode, set a positive cache length and leave Path to Config File empty. Download the `MLDsaOnlineConfigV1` JSON and pass its path with `-config-file`. Provision the issuer public key separately as `LICENSE_SERVER_ML_DSA_CONFIG_ROOT` and set `LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG=true` to require this format. The server verifies the publisher key, cache policy and expiry against the provisioned issuer before starting. Keep the configuration private because it contains local response signing keys.
+
+Use the .NET 10 License Server with a supported cryptographic provider. Enable **ML-DSA Responses** as well if the server should sign locally managed floating assignments with its own ML-DSA key. Existing RSA response keys continue to work. To generate an RSA-signed configuration with the same hosted refresh capability, select **Enable Online ML-DSA Refresh** by itself and leave `LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG` unset.
+
+For an online installation that accepts only ML-DSA licenses, select **ML-DSA-only Online Mode** with Offline Mode turned off. This exports `MLDsaOnlyOnlineConfigV1`, which requires a server build that supports the new format. Provision the issuer public key with `LICENSE_SERVER_ML_DSA_CONFIG_ROOT` and load the export with `-config-file`. Clients must send `LicenseFormat=MLDsaV1`. With local floating enabled, clients verify local floating responses with the exported server public key. Otherwise they verify relayed responses with the hosted publisher key. The server uses verified hosted licenses and keeps its refresh cache in memory. Local activation files, RSA disk caches, file imports, and local node-locked assignments are unavailable in this mode.
+
+- For an online `MLDsaV1` request for a locally managed license, the License Server refreshes the publisher snapshot through hosted `GetKey` before granting a local seat. Supply an access token with `KeyInfo` permission that can read the license key, machine limit and activated devices. Refresh does not activate a device in the hosted API.
+- For a forwarded `MLDsaV1` request, the server verifies the hosted signature and license identity before returning the original hosted response. Clients pin the publisher key for forwarded responses and the License Server key for locally signed responses.
+- Imported files stay authoritative for the licenses they cover. Online snapshots stay in memory and can cover a temporary connection failure until the snapshot or configuration expires. A hosted rejection or invalid signature clears that snapshot. The server fetches a fresh snapshot after restart.
+- Existing RSA requests continue using the established paths. Omitting the online ML-DSA option preserves the previous behavior, and strict offline configurations continue to prohibit upstream requests.
+
 ## Issuing and running offline ML-DSA packages
 
 Use the .NET 10 License Server build and an ML-DSA-capable system provider for issuance and operation. The issuer and the running License Server can be on different machines. Keep the configuration issuer's and publisher's ML-DSA-44 private keys on the issuing machines. Provision the trusted issuer **public** key through `LICENSE_SERVER_ML_DSA_CONFIG_ROOT` from an authenticated channel. The server verifies the configuration against that trust anchor and reads the publisher key and response keys from the verified configuration.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
@@ -12,6 +13,187 @@ namespace LicenseServer.Tests
 {
     public sealed partial class NodeLockedTests
     {
+        [Fact]
+        public void OnlineMlDsaConfigurationAuthenticatesThePublisherAndRefreshPolicy()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var issuer = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var publisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var issuerPrivateKey = issuer.ExportPkcs8PrivateKeyPem();
+            var issuerPublicKey = issuer.ExportSubjectPublicKeyInfoPem();
+            var config = new LicenseServerConfiguration
+            {
+                Port = 8080,
+                CacheLength = 30,
+                ValidUntil = DateTimeOffset.UtcNow.AddDays(1),
+                OnlineMlDsaPublisherKey = publisher.ExportSubjectPublicKeyInfoPem(),
+                ServerKey = policy.ServerKey,
+                RSAPublicKey = policy.RSAPublicKey
+            };
+#pragma warning restore SYSLIB5006
+
+            var signed = Sign();
+            var verified = OfflinePackage.ReadSignedConfiguration(signed, issuerPublicKey, false, true, out var offlineTrust);
+            Assert.Null(offlineTrust);
+            Assert.Equal(config.OnlineMlDsaPublisherKey, verified.OnlineMlDsaPublisherKey);
+            Assert.Equal(config.CacheLength, verified.CacheLength);
+            Assert.Equal(config.ValidUntil, verified.ValidUntil);
+            Assert.True(LocalSigningPolicy.FromConfiguration(verified).RsaEnabled);
+
+            Assert.Throws<InvalidDataException>(() => Read(signed, config.OnlineMlDsaPublisherKey));
+            Assert.Throws<InvalidDataException>(() =>
+                OfflinePackage.ReadSignedConfiguration(signed, issuerPublicKey, true, false, out _));
+            Assert.Throws<InvalidDataException>(() => Read(Sign(OfflinePackage.ConfigFormat), issuerPublicKey));
+
+            var tampered = JObject.Parse(signed);
+            config.CacheLength = 90;
+            tampered["payload"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(config)));
+            Assert.Throws<InvalidDataException>(() => Read(tampered.ToString(), issuerPublicKey));
+
+            config.OfflineMode = true;
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+            config.OfflineMode = false;
+            config.PathToConfigFile = "USE_ENVIRONMENT_VARIABLES";
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+            config.PathToConfigFile = null;
+            config.ValidUntil = DateTimeOffset.UtcNow.AddDays(-1);
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+
+            string Sign(string format = OfflinePackage.OnlineConfigFormat) =>
+                OfflinePackage.Sign(JsonConvert.SerializeObject(config), format, issuerPrivateKey);
+
+            static LicenseServerConfiguration Read(string envelope, string root) =>
+                OfflinePackage.ReadSignedConfiguration(envelope, root, false, true, out _);
+        }
+
+        [Fact]
+        public void MlDsaOnlyOnlineFormatDisablesRsaAndRejectsLegacyTrustInputs()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var issuer = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var publisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var response = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var config = new LicenseServerConfiguration
+            {
+                Port = 8080,
+                CacheLength = 30,
+                ValidUntil = DateTimeOffset.UtcNow.AddDays(1),
+                OnlineMlDsaPublisherKey = publisher.ExportSubjectPublicKeyInfoPem()
+            };
+            var privateKey = issuer.ExportPkcs8PrivateKeyPem();
+            var publicKey = issuer.ExportSubjectPublicKeyInfoPem();
+            var responseKey = response.ExportPkcs8PrivateKeyPem();
+#pragma warning restore SYSLIB5006
+
+            var relay = Read();
+            Assert.True(relay.MlDsaOnlyOnline);
+            Assert.False(LocalSigningPolicy.FromConfiguration(relay).RsaEnabled);
+            Assert.False(LocalSigningPolicy.FromConfiguration(relay).MlDsaEnabled);
+
+            config.LocalFloatingServer = true;
+            config.EnableMlDsaResponses = true;
+            Assert.Throws<InvalidDataException>(() => Read());
+            config.MlDsaServerPrivateKey = responseKey;
+            var floatingSigning = LocalSigningPolicy.FromConfiguration(Read());
+            Assert.True(floatingSigning.MlDsaEnabled);
+            Assert.False(floatingSigning.RsaEnabled);
+
+            config.RSAPublicKey = policy.RSAPublicKey;
+            Assert.Throws<InvalidDataException>(() => Read());
+            config.RSAPublicKey = null;
+            config.ServerKey = policy.ServerKey;
+            Assert.Throws<InvalidDataException>(() => Read());
+            config.ServerKey = null;
+            config.ActivationFiles = new List<string> { "legacy.skm" };
+            Assert.Throws<InvalidDataException>(() => Read());
+            config.ActivationFiles = null;
+            config.AllowLocalNodeLockedActivations = true;
+            Assert.Throws<InvalidDataException>(() => Read());
+
+            string Sign() => OfflinePackage.Sign(JsonConvert.SerializeObject(config),
+                OfflinePackage.MlDsaOnlyOnlineConfigFormat, privateKey);
+
+            LicenseServerConfiguration Read() =>
+                OfflinePackage.ReadSignedConfiguration(Sign(), publicKey, false, true, out _);
+        }
+
+        [Fact]
+        public void OnlineMlDsaRefreshPinsThePublisherAndNeverFallsBackAfterAnApiRejection()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var publisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var wrongPublisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var issuer = LocalSigningPolicy.FromMlDsaKey(false, publisher.ExportPkcs8PrivateKeyPem());
+            var otherIssuer = LocalSigningPolicy.FromMlDsaKey(false, wrongPublisher.ExportPkcs8PrivateKeyPem());
+            var now = DateTimeOffset.UtcNow;
+            var trust = new OnlinePublisherTrust(publisher.ExportSubjectPublicKeyInfoPem(), 30, now.AddDays(1));
+            var claims = new JObject
+            {
+                ["ProductId"] = 42, ["Key"] = "online-license", ["SignDate"] = now.AddSeconds(-1).ToUnixTimeSeconds(),
+                ["Expires"] = now.AddDays(7).ToUnixTimeSeconds(), ["Block"] = false, ["MaxNoOfMachines"] = 4,
+                ["ActivatedMachines"] = new JArray()
+            };
+            var expected = new LAKeyGeneral { ProductId = 42, Key = "online-license" };
+            var valid = issuer.Sign(claims.ToString(Formatting.None));
+
+            const string accessTokenFingerprint = "fixture-token-fingerprint";
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, () => valid, now, out var verified));
+            Assert.Equal(4, verified.SignedMachineLimit);
+            Assert.Null(verified.OfflinePublisherPayload);
+            Assert.NotNull(verified.OnlinePublisherPayload);
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, NoConnection, now, out var cached));
+            Assert.Same(verified, cached);
+            Assert.NotNull(trust.Refresh(expected, "different-token", NoConnection, now, out _));
+
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, () => valid, now, out _));
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, () => otherIssuer.Sign(claims.ToString(Formatting.None)), now, out _));
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, NoConnection, now, out _));
+
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, () => valid, now, out _));
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, () => "{\"result\":1}", now, out _));
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, NoConnection, now, out _));
+
+            claims["SignDate"] = DateTimeOffset.UtcNow.AddSeconds(3).ToUnixTimeSeconds();
+            var slightlyAheadClaims = claims.ToString(Formatting.None);
+            Assert.Throws<InvalidDataException>(() => Helpers.ReadOfflineLicenseClaims(slightlyAheadClaims, 30));
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, () => issuer.Sign(slightlyAheadClaims), now, out _));
+
+            claims["SignDate"] = now.AddSeconds(30).ToUnixTimeSeconds();
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint,
+                () => issuer.Sign(claims.ToString(Formatting.None)), now, out _));
+
+            claims["SignDate"] = now.AddDays(-31).ToUnixTimeSeconds();
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint,
+                () => issuer.Sign(claims.ToString(Formatting.None)), now, out _));
+            claims["SignDate"] = now.AddSeconds(-1).ToUnixTimeSeconds();
+
+            Assert.Throws<InvalidDataException>(() => trust.ReadVerifiedClaims(valid,
+                new LAKeyGeneral { ProductId = 43, Key = expected.Key }, now));
+            claims.Remove("MaxNoOfMachines");
+            Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, () => issuer.Sign(claims.ToString(Formatting.None)), now, out _));
+#pragma warning restore SYSLIB5006
+
+            static string NoConnection() => throw new WebException("Unavailable", WebExceptionStatus.ConnectFailure);
+        }
+
         [Fact]
         public void MlDsaEntitlementSupportsLegacyClientsAndPreservesAssignmentsAcrossMigration()
         {
