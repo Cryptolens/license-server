@@ -684,7 +684,7 @@ namespace LicenseServer
                     }
                     else if (context.Request.Url.AbsolutePath == ServerPages.AssignmentPath)
                     {
-                        ServerPages.ManageAssignment(context, NamedAssignments);
+                        ServerPages.ManageAssignment(context, NamedAssignments, localFloatingServer ? FloatingLeases : null);
                     }
                     else if (context.Request.Url.AbsolutePath == ServerPages.ImportPath || context.Request.Url.AbsolutePath == ServerPages.RemovePath)
                     {

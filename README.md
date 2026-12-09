@@ -204,7 +204,9 @@ var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
 > **Note** If the local license server is enabled, floating license status will not be synchronized with Cryptolens, even if online mode is enabled. Moreover, GetKey request will return the information stored on the local license server and sign it using the local license server's private key. This means that if you have enabled floating licensing offline, you need to use public key that was shown on the [configuration page](https://app.cryptolens.io/extensions/LicenseServer) for both `Activate` and `GetKey` requests.
 
-If you need to deactivate machine earlier, you can use the Deactivate method with `Floating=true`, similar to the way it would have been done when calling Cryptolens' Web API:
+To free a floating seat early, set `LICENSE_SERVER_ADMIN_PASSWORD` on the server and restart it. On **Licenses**, expand the license, find the device under **Active Floating Leases**, and select **Release Floating Seat**. Enter the administrator password to confirm. The seat becomes available immediately, and the device can request a new lease.
+
+Applications can also release a lease with `Deactivate` and `Floating=true`:
 
 ```cs
 var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "key", MachineCode = "machine", LicenseServerUrl = "http://192.168.0.2:8080", Floating = true });

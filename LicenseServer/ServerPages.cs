@@ -83,6 +83,11 @@ namespace LicenseServer
                     licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
                         change == "assigned" ? "Seat assigned." : "Assignment removed."));
                 }
+                if (Program.localFloatingServer && (change == "floating-released" || change == "floating-ended"))
+                {
+                    licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
+                        change == "floating-released" ? "Floating seat released." : "This floating lease has already ended."));
+                }
                 if (change == "imported" || change == "removed")
                     licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
                         change == "imported" ? "License file imported." : "Uploaded license removed."));

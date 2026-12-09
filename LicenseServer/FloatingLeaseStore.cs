@@ -35,6 +35,7 @@ namespace LicenseServer
                             friendly_name   TEXT,
                             remote_endpoint TEXT,
                             is_overdraft INTEGER NOT NULL DEFAULT 0,
+                            lease_id TEXT,
                             PRIMARY KEY (product_id, license_key, machine_code)
                         );
                         CREATE INDEX IF NOT EXISTS ix_floating_leases_license_expiry
@@ -48,6 +49,16 @@ namespace LicenseServer
                         command.CommandText = "ALTER TABLE floating_leases ADD COLUMN is_overdraft INTEGER NOT NULL DEFAULT 0";
                         command.ExecuteNonQuery();
                     }
+
+                    command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('floating_leases') WHERE name='lease_id'";
+                    if ((long)command.ExecuteScalar() == 0)
+                    {
+                        command.CommandText = "ALTER TABLE floating_leases ADD COLUMN lease_id TEXT";
+                        command.ExecuteNonQuery();
+                    }
+
+                    command.CommandText = "UPDATE floating_leases SET lease_id=lower(hex(randomblob(16))) WHERE lease_id IS NULL";
+                    command.ExecuteNonQuery();
                     transaction.Commit();
                 }
             }
@@ -135,10 +146,11 @@ namespace LicenseServer
                     }
                     else isOverdraft = false;
 
+                    // Keep the ID on renewal. A later grant to the same device must have a different release button target.
                     command.CommandText = @"
                         INSERT INTO floating_leases
-                            (product_id, license_key, machine_code, activated_at, last_renewed_at, expires_at, friendly_name, remote_endpoint, is_overdraft)
-                        VALUES ($product, $key, $machine, $activated, $now, $expires, $name, $endpoint, $overdraft)
+                            (product_id, license_key, machine_code, activated_at, last_renewed_at, expires_at, friendly_name, remote_endpoint, is_overdraft, lease_id)
+                        VALUES ($product, $key, $machine, $activated, $now, $expires, $name, $endpoint, $overdraft, lower(hex(randomblob(16))))
                         ON CONFLICT (product_id, license_key, machine_code) DO UPDATE SET
                             last_renewed_at = excluded.last_renewed_at, expires_at = excluded.expires_at,
                             friendly_name = excluded.friendly_name, remote_endpoint = excluded.remote_endpoint,
@@ -192,7 +204,7 @@ namespace LicenseServer
             {
                 command.Transaction = transaction;
                 command.CommandText = @"
-                    SELECT machine_code, friendly_name, remote_endpoint, activated_at, expires_at, product_id, license_key, last_renewed_at, is_overdraft
+                    SELECT machine_code, friendly_name, remote_endpoint, activated_at, expires_at, product_id, license_key, last_renewed_at, is_overdraft, lease_id
                     FROM floating_leases WHERE expires_at > $now";
                 if (license.HasValue)
                 {
@@ -212,7 +224,7 @@ namespace LicenseServer
                         var device = Activation(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
                             reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetBoolean(8));
                         var lastActive = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(7)).UtcDateTime;
-                        yield return new KeyValuePair<LAKeyGeneral, LocalSeat>(key, new LocalSeat(device, lastActive));
+                        yield return new KeyValuePair<LAKeyGeneral, LocalSeat>(key, new LocalSeat(device, lastActive, floatingLeaseId: reader.GetString(9)));
                     }
                 }
             }
@@ -221,8 +233,16 @@ namespace LicenseServer
         internal bool Release(int productId, string licenseKey, string machineCode, ActivityEvent activity = null)
         {
             var key = new LAKeyGeneral { ProductId = productId, Key = licenseKey };
-            activity = activity ?? new ActivityEvent("Deactivate", key, machineCode);
-            activity.LocalFloating = true;
+            return Release(key, machineCode, null, activity);
+        }
+
+        internal bool ReleaseFromDashboard(LAKeyGeneral key, Guid leaseId)
+        {
+            return Release(key, null, leaseId, null);
+        }
+
+        private bool Release(LAKeyGeneral key, string machineCode, Guid? leaseId, ActivityEvent activity)
+        {
             using (var connection = new SqliteConnection(connectionString))
             {
                 connection.Open();
@@ -230,25 +250,45 @@ namespace LicenseServer
                 using (var command = connection.CreateCommand())
                 {
                     command.Transaction = transaction;
-                    command.Parameters.AddWithValue("$product", productId);
-                    command.Parameters.AddWithValue("$key", (object)licenseKey ?? DBNull.Value);
-                    command.Parameters.AddWithValue("$machine", (object)machineCode ?? DBNull.Value);
-                    command.CommandText = @"DELETE FROM floating_leases
-                        WHERE product_id=$product AND license_key=$key AND machine_code=$machine
-                        RETURNING expires_at, is_overdraft";
-                    activity.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    command.Parameters.AddWithValue("$product", key.ProductId);
+                    command.Parameters.AddWithValue("$key", (object)key.Key ?? DBNull.Value);
+                    command.CommandText = "DELETE FROM floating_leases WHERE product_id=$product AND license_key=$key";
+                    if (leaseId.HasValue)
+                    {
+                        command.CommandText += " AND lease_id=$lease AND expires_at>$now";
+                        command.Parameters.AddWithValue("$lease", leaseId.Value.ToString("N"));
+                        command.Parameters.AddWithValue("$now", now);
+                    }
+                    else
+                    {
+                        command.CommandText += " AND machine_code=$machine";
+                        command.Parameters.AddWithValue("$machine", (object)machineCode ?? DBNull.Value);
+                    }
+
+                    command.CommandText += " RETURNING machine_code, expires_at, is_overdraft";
                     bool removed;
                     using (var reader = command.ExecuteReader())
                     {
                         removed = reader.Read();
+                        activity = activity ?? new ActivityEvent(nameof(APIMethod.Deactivate), key, removed ? reader.GetString(0) : machineCode);
                         if (removed)
                         {
-                            activity.LeaseExpiry = reader.GetInt64(0);
-                            activity.ReleasedOverdraft = reader.GetBoolean(1);
+                            activity.LeaseExpiry = reader.GetInt64(1);
+                            activity.ReleasedOverdraft = reader.GetBoolean(2);
                         }
                     }
 
-                    if (!(activity.LeaseExpiry > activity.Time)) activity.EventName = "AlreadyReleased";
+                    if (leaseId.HasValue)
+                    {
+                        activity.File = Program.FindLoadedLicense(key);
+                        activity.LocalNodes = Program.NamedAssignments != null;
+                        activity.EventName = "ReleaseFloatingSeat";
+                    }
+
+                    activity.LocalFloating = true;
+                    activity.Time = now;
+                    if (!(activity.LeaseExpiry > now)) activity.EventName = "AlreadyReleased";
                     activity.SuccessState = KeyLogStates.FloatingReleased;
                     ActivityLog.Commit(transaction, activity);
                     return removed;
