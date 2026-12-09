@@ -3,6 +3,11 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
@@ -119,8 +124,14 @@ namespace LicenseServer.Tests
             config.ActivationFiles = new List<string> { "legacy.skm" };
             Assert.Throws<InvalidDataException>(() => Read());
             config.ActivationFiles = null;
+            config.LocalFloatingServer = false;
             config.AllowLocalNodeLockedActivations = true;
             Assert.Throws<InvalidDataException>(() => Read());
+            config.MlDsaPublisherId = "devolens:42";
+            var named = Read();
+            Assert.True(named.AllowLocalNodeLockedActivations);
+            Assert.True(LocalSigningPolicy.FromConfiguration(named).MlDsaEnabled);
+            Assert.False(LocalSigningPolicy.FromConfiguration(named).RsaEnabled);
 
             string Sign() => OfflinePackage.Sign(JsonConvert.SerializeObject(config),
                 OfflinePackage.MlDsaOnlyOnlineConfigFormat, privateKey);
@@ -193,6 +204,169 @@ namespace LicenseServer.Tests
 
             static string NoConnection() => throw new WebException("Unavailable", WebExceptionStatus.ConnectFailure);
         }
+
+        [Fact]
+        public async Task MlDsaOnlyNamedActivationUsesVerifiedDiskCacheAfterRestartOverHttp()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var publisherKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var responseKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var publisherPem = publisherKey.ExportSubjectPublicKeyInfoPem();
+            var issuer = LocalSigningPolicy.FromMlDsaKey(false, publisherKey.ExportPkcs8PrivateKeyPem());
+            var configuration = new LicenseServerConfiguration
+            {
+                MlDsaOnlyOnline = true,
+                AllowLocalNodeLockedActivations = true,
+                EnableMlDsaResponses = true,
+                MlDsaPublisherId = "devolens:42",
+                OnlineMlDsaPublisherKey = publisherPem,
+                MlDsaServerPrivateKey = responseKey.ExportPkcs8PrivateKeyPem(),
+                CacheLength = 1,
+                ValidUntil = DateTimeOffset.UtcNow.AddDays(1)
+            };
+            var claims = new JObject
+            {
+                ["ProductId"] = key.ProductId, ["Key"] = key.Key, ["SignDate"] = Now - 10,
+                ["Expires"] = Now + 3600, ["Block"] = false, ["MaxNoOfMachines"] = 2,
+                ["ActivatedMachines"] = new JArray(new JObject { ["Mid"] = "assigned", ["Time"] = Now - 10 })
+            };
+            var database = Path.Combine(directory.FullName, "online-test.sqlite");
+            using var local = StartListener(out var localUrl);
+            using var upstream = StartListener(out var upstreamUrl);
+            using var unavailablePort = new TcpListener(IPAddress.Loopback, 0);
+            unavailablePort.Start();
+            var unavailableUrl = new Uri($"http://127.0.0.1:{((IPEndPoint)unavailablePort.LocalEndpoint).Port}/");
+            unavailablePort.Stop();
+            var currentUpstream = upstreamUrl;
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
+            var previousRefresh = Program.attemptToRefresh;
+            var previousFloating = Program.localFloatingServer;
+            var flags = new[] { nameof(Program.MlDsaOnlyOnline), nameof(Program.NamedAssignments),
+                nameof(Program.OnlineTrust), nameof(Program.LocalSigning), nameof(Program.LocalFiles) };
+            var properties = Array.ConvertAll(flags, name => typeof(Program).GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic));
+            var previousValues = Array.ConvertAll(properties, property => property.GetValue(null));
+            try
+            {
+                Program.attemptToRefresh = true;
+                Program.localFloatingServer = false;
+                ConfigureServer();
+
+                var hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("Activate", "assigned", "fixture-token"), "assigned");
+                await hosted;
+                Assert.Null(Program.NamedAssignments.Change(key, "local-seat", false));
+
+                currentUpstream = unavailableUrl;
+                ConfigureServer(); // Fresh verifier and assignments store, same SQLite file.
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "other-token")));
+                AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
+                AssertSigned(await Call("Activate", "local-seat", "fixture-token"), "local-seat");
+                Assert.Equal(1, Result(await Call("Activate", "unassigned", "fixture-token")));
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token", format: false)));
+
+                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = "UPDATE online_mldsa_licenses SET envelope = '{}'";
+                    Assert.Equal(1, command.ExecuteNonQuery());
+                }
+                ConfigureServer();
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
+
+                currentUpstream = upstreamUrl;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
+                await hosted;
+                hosted = RespondUpstream("{\"result\":1}");
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
+                await hosted;
+                currentUpstream = unavailableUrl;
+                ConfigureServer();
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
+            }
+            finally
+            {
+                Program.attemptToRefresh = previousRefresh;
+                Program.localFloatingServer = previousFloating;
+                for (int i = 0; i < properties.Length; i++)
+                    properties[i].SetValue(null, previousValues[i]);
+            }
+
+            void ConfigureServer()
+            {
+                var store = new OnlinePublisherTrust(publisherPem, configuration.CacheLength, configuration.ValidUntil);
+                store.EnablePersistence(database);
+                properties[0].SetValue(null, true);
+                properties[1].SetValue(null, new NodeLockedAssignments(database, configuration, Array.Empty<LAResult>(), errors));
+                properties[2].SetValue(null, store);
+                properties[3].SetValue(null, LocalSigningPolicy.FromConfiguration(configuration));
+                properties[4].SetValue(null, null);
+            }
+
+            async Task<JObject> Call(string method, string machine, string token, bool format = true)
+            {
+                var fields = "ProductId=" + key.ProductId + "&Key=" + key.Key + "&MachineCode=" + machine + "&token=" + token;
+                if (format) fields += "&LicenseFormat=MLDsaV1";
+                using var content = new StringContent(fields, Encoding.UTF8, "application/x-www-form-urlencoded");
+                var pending = client.PostAsync(new Uri(localUrl, "/api/key/" + method), content);
+                var context = await local.GetContextAsync().WaitAsync(client.Timeout);
+                var activity = (ActivityEvent)null;
+                try { Program.ServeApiRequest(context, currentUpstream, ref activity); }
+                finally { context.Response.Close(); }
+                using var response = await pending;
+                response.EnsureSuccessStatusCode();
+                return JObject.Parse(await response.Content.ReadAsStringAsync());
+            }
+
+            async Task RespondUpstream(string body)
+            {
+                var context = await upstream.GetContextAsync().WaitAsync(client.Timeout);
+                try
+                {
+                    Assert.Equal("/api/key/GetKey", context.Request.Url.AbsolutePath);
+                    using var reader = new StreamReader(context.Request.InputStream);
+                    Assert.Contains("LicenseFormat=MLDsaV1", await reader.ReadToEndAsync());
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    context.Response.ContentLength64 = bytes.Length;
+                    await context.Response.OutputStream.WriteAsync(bytes);
+                }
+                finally { context.Response.Close(); }
+            }
+
+            static int Result(JObject response) => (int)response.GetValue("result", StringComparison.OrdinalIgnoreCase);
+
+            void AssertSigned(JObject response, string machine)
+            {
+                Assert.True(Result(response) == 0, (string)response.GetValue("message", StringComparison.OrdinalIgnoreCase));
+                var payload = Convert.FromBase64String((string)response["signedPayload"]);
+                Assert.True(responseKey.VerifyData(payload, Convert.FromBase64String((string)response["signature"])));
+                var devices = (JArray)JObject.Parse(Encoding.UTF8.GetString(payload))["license"]["ActivatedMachines"];
+                Assert.Contains(devices, device => (string)device["Mid"] == machine);
+            }
+
+            static HttpListener StartListener(out Uri url)
+            {
+                using var probe = new TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                url = new Uri($"http://localhost:{port}/");
+                var listener = new HttpListener();
+                listener.Prefixes.Add(url.AbsoluteUri);
+                listener.Start();
+                return listener;
+            }
+#pragma warning restore SYSLIB5006
+        }
+
 
         [Fact]
         public void MlDsaEntitlementSupportsLegacyClientsAndPreservesAssignmentsAcrossMigration()

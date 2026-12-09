@@ -758,7 +758,7 @@ namespace LicenseServer
             return true;
         }
 
-        internal static LAResult ReadOfflineLicenseClaims(string payload, int? cacheDays, TimeSpan allowedFutureSkew = default)
+        internal static LAResult ReadOfflineLicenseClaims(string payload, int? cacheDays, TimeSpan allowedFutureSkew = default, DateTimeOffset? now = null)
         {
             var fields = OfflinePackage.Parse(payload);
             var devices = fields["ActivatedMachines"];
@@ -774,7 +774,7 @@ namespace LicenseServer
             if (license.ProductId <= 0 || string.IsNullOrWhiteSpace(license.Key) || license.MaxNoOfMachines < 0)
                 throw new InvalidDataException("The signed entitlement identity or machine limit is invalid.");
 
-            var age = DateTime.UtcNow - license.SignDate;
+            var age = (now?.UtcDateTime ?? DateTime.UtcNow) - license.SignDate;
             if (age < -allowedFutureSkew || (cacheDays.HasValue && age.TotalDays >= cacheDays.Value))
                 throw new InvalidDataException("The license file needs a current ML-DSA publisher signature.");
 

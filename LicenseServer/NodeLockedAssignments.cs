@@ -12,6 +12,7 @@ namespace LicenseServer
         private readonly LicenseServerConfiguration policy;
         private readonly ActivityLog activity;
         private readonly Dictionary<LAKeyGeneral, LAResult> files = new Dictionary<LAKeyGeneral, LAResult>();
+        internal IEnumerable<LAResult> OnlineLicenses => files.Values.Where(file => file.OnlinePublisherPayload != null);
         internal int CooldownDays => policy.ReassignmentCooldownDays ?? 0;
 
         internal NodeLockedAssignments(string databasePath, LicenseServerConfiguration policy,
@@ -20,7 +21,7 @@ namespace LicenseServer
             this.policy = policy;
             this.activity = activity ?? new ActivityLog(databasePath);
             if (activity == null) this.activity.Initialize();
-            bool mlDsaPolicy = !string.IsNullOrWhiteSpace(policy.MlDsaPublisherKey);
+            bool mlDsaPolicy = policy.MlDsaOnlyOnline || !string.IsNullOrWhiteSpace(policy.MlDsaPublisherKey);
             if ((!mlDsaPolicy && (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)))
                 || policy.CacheLength <= 0 || policy.ReassignmentCooldownDays < 0)
                 throw new InvalidOperationException("Local assignments require a signed configuration with signing keys and a positive cache length.");
@@ -88,13 +89,16 @@ namespace LicenseServer
 
         internal string RegisterFile(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key, LAResult entry)
         {
+            if (policy.MlDsaOnlyOnline && entry.OnlinePublisherPayload == null)
+                return "A verified online ML-DSA license is required.";
             if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
                 return "An ML-DSA publisher entitlement is required.";
 
             if (!entry.HasSignedAssignmentFields || entry.LicenseKey.MaxNoOfMachines < 0)
                 return "Local assignments require a signed machine limit and device list in the license file.";
             var age = DateTime.UtcNow - entry.SignDate;
-            if (age.TotalDays < 0 || age.TotalDays >= policy.CacheLength)
+            var futureSkew = policy.MlDsaOnlyOnline ? OnlinePublisherTrust.AllowedFutureSignatureSkew : TimeSpan.Zero;
+            if (age < -futureSkew || age.TotalDays >= policy.CacheLength)
                 return "The license file needs a current publisher signature.";
 
             using (var command = Command(connection, transaction, key))
@@ -234,6 +238,8 @@ namespace LicenseServer
             out LAResult entry, bool checkNamedCapacity, ActivityEvent activation = null)
         {
             if (!files.TryGetValue(key, out entry)) return "A verified activation file is required for this license.";
+            if (policy.MlDsaOnlyOnline && entry.OnlinePublisherPayload == null)
+                return "A verified online ML-DSA license is required.";
             if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
                 return "An ML-DSA publisher entitlement is required.";
             var now = DateTime.UtcNow;
@@ -244,7 +250,8 @@ namespace LicenseServer
                 return "The license is blocked.";
             }
             if (entry.LicenseKey.Expires <= now) return "The license has expired.";
-            if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate > now)
+            var futureSkew = policy.MlDsaOnlyOnline ? OnlinePublisherTrust.AllowedFutureSignatureSkew : TimeSpan.Zero;
+            if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate - now > futureSkew)
                 return "The license file needs a current publisher signature.";
             using (var command = Command(connection, transaction, key))
             {

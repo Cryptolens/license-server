@@ -85,17 +85,19 @@ namespace LicenseServer
             if (!string.IsNullOrEmpty(config.RSAPublicKey) || !string.IsNullOrEmpty(config.ServerKey) ||
                 !string.IsNullOrEmpty(config.OfflineRsaServerPublicKey) ||
                 (config.ActivationFiles != null && config.ActivationFiles.Count > 0) ||
-                config.AllowLocalNodeLockedActivations || config.AllowOfflineFeatureEvents)
+                config.AllowOfflineFeatureEvents)
             {
-                throw new InvalidDataException("ML-DSA-only online configuration cannot include RSA keys, activation files, local node-locked assignments or offline feature events.");
+                throw new InvalidDataException("ML-DSA-only online configuration cannot include RSA keys, activation files or offline feature events.");
             }
 
+            if (config.AllowLocalNodeLockedActivations &&
+                (string.IsNullOrWhiteSpace(config.MlDsaPublisherId) || config.MlDsaPublisherId.Length > 256))
+                throw new InvalidDataException("Local node-locked assignments require a stable publisher identifier.");
+
+            var localSigning = config.LocalFloatingServer || config.AllowLocalNodeLockedActivations;
             var hasResponseKey = !string.IsNullOrWhiteSpace(config.MlDsaServerPrivateKey);
-            if (config.LocalFloatingServer != config.EnableMlDsaResponses ||
-                config.LocalFloatingServer != hasResponseKey)
-            {
-                throw new InvalidDataException("ML-DSA-only online configuration requires a local response key for floating mode only.");
-            }
+            if (localSigning != config.EnableMlDsaResponses || localSigning != hasResponseKey)
+                throw new InvalidDataException("ML-DSA-only online configuration requires a local response key for floating or node-locked assignments.");
         }
 
         internal string ReadEntitlement(string envelope)

@@ -70,7 +70,7 @@ namespace LicenseServer
         [Newtonsoft.Json.JsonIgnore]
         internal bool MlDsaOnlyOnline { get; set; }
 
-        // Only the authenticated offline JSON format carries these fields.
+        // Authenticated JSON configuration carries the ML-DSA publisher identity and offline trust fields.
         [IgnoreMember]
         public string MlDsaPublisherKey { get; set; }
         [IgnoreMember]

@@ -564,12 +564,14 @@ namespace LicenseServer
             {
                 try
                 {
+                    if (MlDsaOnlyOnline)
+                        OnlineTrust.EnablePersistence(databasePath);
                     if (localFloatingServer || namedPolicy != null) FloatingLeases = new FloatingLeaseStore(databasePath, Activity);
                     if (namedPolicy != null)
                     {
                         namedPolicy.CacheLength = Math.Min(signedCacheLength, cacheLength);
                         NamedAssignments = new NodeLockedAssignments(databasePath, namedPolicy, licenseCache.Values, LicenseFileErrors, Activity);
-                        WriteMessage("Offline named-user and device assignments enabled.");
+                        WriteMessage("Local named-user and device assignments enabled.");
                     }
                     if (!MlDsaOnlyOnline)
                     {
