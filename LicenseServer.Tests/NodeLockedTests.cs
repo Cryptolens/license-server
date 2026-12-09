@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -583,6 +584,89 @@ namespace LicenseServer.Tests
         }
 
         [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task DashboardReleasesOnlyTheSelectedFloatingLease(bool withNamedAssignments)
+        {
+            var file = FileWith(1, Now - 10, "desk");
+            var assignments = withNamedAssignments ? Open(file) : null;
+            if (withNamedAssignments)
+                Assert.NotNull(floating.TryGrant(key.ProductId, key.Key, "other", null, null, 300, 1, _ => "ok"));
+
+            void GrantDesk() => Assert.NotNull(floating.TryGrant(key.ProductId, key.Key, "desk", "Desk A", null, 300, 1, _ => "ok", maxOverdraft: 1));
+            GrantDesk();
+
+            var portProbe = new TcpListener(IPAddress.Loopback, 0);
+            portProbe.Start();
+            var port = ((IPEndPoint)portProbe.LocalEndpoint).Port;
+            portProbe.Stop();
+            using var listener = new HttpListener();
+            var baseUrl = $"http://localhost:{port}";
+            listener.Prefixes.Add(baseUrl + "/");
+            listener.Start();
+            using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+                { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(10) };
+
+            const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
+            var previous = Environment.GetEnvironmentVariable(variable);
+            var password = Guid.NewGuid().ToString();
+            try
+            {
+                XElement Page() => ServerPages.LicenseList(new[] { file }, errors, assignments, floating: floating);
+                Environment.SetEnvironmentVariable(variable, null);
+                Assert.DoesNotContain("Release Floating Seat", Page().Value);
+
+                Environment.SetEnvironmentVariable(variable, password);
+                var section = Page().Descendants("section").Single(s => s.Element("h2")?.Value.StartsWith("Active Floating Leases") == true);
+                var row = section.Descendants("tbody").Elements("tr").Single(r => r.Element("td").Value == "desk");
+                Assert.Contains(withNamedAssignments ? "Overdraft" : "Regular", row.Value);
+                Assert.Equal("Release Floating Seat", row.Descendants("summary").Single().Value);
+                var form = Assert.Single(row.Descendants("form"));
+                var fields = form.Descendants("input").ToDictionary(i => (string)i.Attribute("name"), i => (string)i.Attribute("value"));
+
+                async Task<HttpResponseMessage> Submit(string credential, bool dialog = false)
+                {
+                    fields["password"] = credential;
+                    using var request = new HttpRequestMessage(HttpMethod.Post, (string)form.Attribute("action"))
+                        { Content = new FormUrlEncodedContent(fields) };
+                    request.Headers.Add("Origin", baseUrl);
+                    if (dialog) request.Headers.Accept.ParseAdd("text/plain");
+                    var sent = client.SendAsync(request);
+                    ServerPages.ManageAssignment(await listener.GetContextAsync().WaitAsync(client.Timeout), assignments, floating);
+                    return await sent;
+                }
+
+                using var denied = await Submit("incorrect");
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.Contains(floating.GetActive(key.ProductId, key.Key), d => d.Mid == "desk");
+
+                GrantDesk(); // A normal renewal is still the lease the admin selected.
+                using var released = await Submit(password, dialog: true);
+                Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+                Assert.Equal("/licenses?change=floating-released#" + (string)section.Attribute("id"), released.Headers.Location.OriginalString);
+                Assert.DoesNotContain(floating.GetActive(key.ProductId, key.Key), d => d.Mid == "desk");
+                var log = Export(new ActivityLog(DatabasePath)).Last();
+                Assert.Equal("ReleaseFloatingSeat", log["Event"]);
+                Assert.Equal("desk", log["MachineCode"]);
+                if (withNamedAssignments)
+                {
+                    Assert.Equal("desk", Assert.Single(assignments.Active(key)).Device.Mid);
+                    Assert.Equal("other", Assert.Single(floating.GetActive(key.ProductId, key.Key)).Mid);
+                }
+
+                GrantDesk();
+                using var stale = await Submit(password);
+                Assert.Equal(HttpStatusCode.SeeOther, stale.StatusCode);
+                Assert.Equal("/licenses?change=floating-ended#" + (string)section.Attribute("id"), stale.Headers.Location.OriginalString);
+                Assert.Contains(floating.GetActive(key.ProductId, key.Key), d => d.Mid == "desk");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+            }
+        }
+
+        [Theory]
         [InlineData(null)]
         [InlineData(0)]
         public async Task DashboardFormRequiresAdministratorPasswordToChangeSeats(int? cooldownDays)
@@ -613,7 +697,7 @@ namespace LicenseServer.Tests
                 };
                 if (dialog) request.Headers.Accept.ParseAdd("text/plain");
                 var sent = client.SendAsync(request);
-                ServerPages.ManageAssignment(await accepted.WaitAsync(TimeSpan.FromSeconds(10)), assignments);
+                ServerPages.ManageAssignment(await accepted.WaitAsync(TimeSpan.FromSeconds(10)), assignments, null);
                 return await sent;
             }
             try

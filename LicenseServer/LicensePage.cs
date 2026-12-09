@@ -222,10 +222,14 @@ namespace LicenseServer
 
         private static XElement FloatingSeats(List<LocalSeat> seats, LAKeyGeneral key)
         {
+            Func<LocalSeat, XElement> release = null;
+            if (!string.IsNullOrWhiteSpace(AdminPassword))
+                release = seat => ReleaseFloatingSeatControl(key, seat);
+
             return new XElement("section", new XAttribute("id", SeatSectionId(key, floating: true)),
                 new XElement("h2", $"Active Floating Leases ({seats.Count})"),
                 seats.Count == 0 ? new XElement("p", "No users or devices currently hold a floating lease.")
-                    : SeatTable(seats, floating: true));
+                    : SeatTable(seats, floating: true, remove: release));
         }
 
         private static XElement SeatDeviceId(LocalSeat seat, bool floating)

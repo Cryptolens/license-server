@@ -25,7 +25,9 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 Select **Generate Configuration** on the License Server page and copy **Configuration Data**. Set the deployment secret `cryptolens_configurationstring` to that value. The default port and activation folder work as generated. To test offline licensing, put the signed `.skm` files for the site in `site/licenses/` beside `compose.yaml` before starting. [License Server page](https://app.cryptolens.io/extensions/LicenseServer)
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. To let administrators manage seats, enable local node-locked assignments in the signed configuration. The existing data volume stores uploads and assignments. Continue managing files placed in `site/licenses/` from that folder.
+Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. The data volume stores uploads and assignments. Manage files placed in `site/licenses/` from that folder.
+
+For offline seat tests, enable **Offline Mode** and set a positive cache length in the signed configuration. Select **Enable Local Floating License Server** to issue and release floating leases. Select **Allow Local Node-Locked Activations** if you also want to assign named users or devices. Each mode can be tested independently.
 
 <details>
 <summary>Paste the configuration in a terminal</summary>
@@ -54,6 +56,27 @@ docker compose up -d
 ```
 
 Open `http://localhost:8080` on the host to check the server. Point clients to `http://<server-host>:8080`. For startup errors, run `docker compose logs --tail=50 license-server`.
+
+## Test offline licensing
+
+**Create and release a floating lease.** A loaded `.skm` file appears on **Licenses**. Its floating lease count stays at zero until a client requests a seat. From a Bash terminal on the Docker host, use a test license with one free seat. Substitute the product ID and license key shown on **Licenses**, and change port `8080` if you set `LICENSE_SERVER_PORT`.
+
+```bash
+curl 'http://localhost:8080/api/key/Activate' \
+  --data-urlencode 'ProductId=YOUR_PRODUCT_ID' \
+  --data-urlencode 'Key=YOUR_LICENSE_KEY' \
+  --data-urlencode 'MachineCode=demo-floating-alex' \
+  --data-urlencode 'FriendlyName=Alex (floating demo)' \
+  --data 'SignMethod=1&FloatingTimeInterval=900'
+```
+
+Refresh **Licenses** on the same host and port, then expand the key. Under **Active Floating Leases**, **Alex (floating demo)** should have a 15-minute lease. Select **Release Floating Seat** and enter the administrator password. The row disappears, and the seat is immediately available for another request, including from Alex. The button works for both regular and overdraft leases. Applications can also release a lease with `Deactivate` and `Floating=true`.
+
+**Check a named-seat cooldown.** Use a signed configuration with **Allow Local Node-Locked Activations** enabled and **Local Seat Reassignment (Days)** set to `30`. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows a reuse time 30 days after the administrator removed the assignment, even if the user's last activation was weeks earlier.
+
+**Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key. Replace its file in `site/licenses/` and run `docker compose up -d --force-recreate`, or import the new file through **Licenses** if you manage it as an upload.
+
+Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. Starting at five, the sixth call is denied. With this daily rule, the first counter read or change after midnight UTC restores the allowance. `Freq=30` schedules resets on days 30, 60, 90 and so on of the UTC year. Calendar-month resets are unsupported.
 
 ## Verify an offline bundle
 
