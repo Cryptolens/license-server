@@ -124,7 +124,12 @@ namespace LicenseServer.Tests
 
             const int maximumPartBytes = 420;
             using var output = new MemoryStream();
-            log.ExportBsonArchive(output, featureEvents: true, maximumPartBytes: maximumPartBytes);
+            Assert.True(log.ExportBsonArchive(() =>
+            {
+                InsertFeature(log);
+                return output;
+            }, featureEvents: true, maximumPartBytes: maximumPartBytes));
+            Assert.Equal(3, FeatureIds(log).Length);
             using var archive = new ZipArchive(output, ZipArchiveMode.Read);
             Assert.Equal(2, archive.Entries.Count);
             var archivedIds = new List<string>();
@@ -359,13 +364,6 @@ namespace LicenseServer.Tests
         public async Task DownloadRequiresTheAdministratorAndReturnsStableExports(bool featureEvents)
         {
             var log = new ActivityLog(DatabasePath);
-            log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
-            if (featureEvents)
-            {
-                var fields = HttpUtility.ParseQueryString("FeatureName=Build&EventName=Finished&token=private-test-token");
-                var entry = ActivityEvent.Request(APIMethod.RegisterEvent, fields);
-                Assert.Equal(0, (int)JObject.Parse(FeatureEvents.Register(log, entry, fields, false, policy.ValidUntil))["Result"]);
-            }
             const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
             var previous = Environment.GetEnvironmentVariable(variable);
             var password = Guid.NewGuid().ToString("N");
@@ -402,6 +400,23 @@ namespace LicenseServer.Tests
                 Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
                 using var crossSite = await Download(password, true);
                 Assert.Equal(HttpStatusCode.Forbidden, crossSite.StatusCode);
+
+                using var emptyZip = await Download(password, format: "bson-zip");
+                Assert.Equal(HttpStatusCode.NotFound, emptyZip.StatusCode);
+                Assert.Null(emptyZip.Content.Headers.ContentDisposition);
+                Assert.Equal("text/html", emptyZip.Content.Headers.ContentType.MediaType);
+                Assert.True(emptyZip.Headers.CacheControl.NoStore);
+                Assert.Contains(featureEvents ? "There are no feature events to export." : "There is no license activity to export.",
+                    await emptyZip.Content.ReadAsStringAsync());
+
+                log.TryRecord(new ActivityEvent("GetKey", key), KeyLogStates.Success);
+                if (featureEvents)
+                {
+                    var fields = HttpUtility.ParseQueryString("FeatureName=Build&EventName=Finished&token=private-test-token");
+                    var entry = ActivityEvent.Request(APIMethod.RegisterEvent, fields);
+                    Assert.Equal(0, (int)JObject.Parse(FeatureEvents.Register(log, entry, fields, false, policy.ValidUntil))["Result"]);
+                }
+
                 using var download = await Download(password);
                 Assert.Equal(HttpStatusCode.OK, download.StatusCode);
                 Assert.Equal("attachment", download.Content.Headers.ContentDisposition.DispositionType);
@@ -460,6 +475,32 @@ namespace LicenseServer.Tests
                 Assert.Equal(kind + ".zip", zipped.Content.Headers.ContentDisposition.FileName.Trim('"'));
                 using var archive = new ZipArchive(await zipped.Content.ReadAsStreamAsync());
                 Assert.Equal(kind + "-0001.bson", Assert.Single(archive.Entries).Name);
+
+                // Insert the oversized record after a valid record to catch premature attachment writes.
+                const int limit = 20 * 1024 * 1024;
+                var oversizedId = Guid.NewGuid().ToString("N");
+                using (var connection = log.Open())
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = featureEvents
+                        ? @"INSERT INTO feature_events
+                            (occurred_at, received_at, feature_name, event_name, value, currency, metadata, event_uuid)
+                            VALUES (0, 0, 'Build', 'Finished', 1, '', $payload, $id)"
+                        : @"INSERT INTO key_logs (event_id, occurred_at, state, source, device)
+                            VALUES ($id, 0, -1, 'local', $payload)";
+                    command.Parameters.AddWithValue("$id", oversizedId);
+                    command.Parameters.AddWithValue("$payload", new string('x', limit));
+                    command.ExecuteNonQuery();
+                }
+
+                using var oversizedZip = await Download(password, format: "bson-zip");
+                Assert.Equal(422, (int)oversizedZip.StatusCode);
+                Assert.Null(oversizedZip.Content.Headers.ContentDisposition);
+                Assert.Equal("text/html", oversizedZip.Content.Headers.ContentType.MediaType);
+                Assert.True(oversizedZip.Headers.CacheControl.NoStore);
+                var error = await oversizedZip.Content.ReadAsStringAsync();
+                Assert.Contains("Event " + oversizedId + " is 20,971,", error);
+                Assert.Contains("A ZIP part can contain up to 20,971,520 bytes.", error);
             }
             finally { Environment.SetEnvironmentVariable(variable, previous); }
         }

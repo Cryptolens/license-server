@@ -34,9 +34,7 @@ namespace LicenseServer
             response.Headers[HttpResponseHeader.CacheControl] = "no-store";
             bool Reject(int status, string message)
             {
-                response.StatusCode = status;
-                WritePage(response, "/licenses", featureEvents ? "Export Feature Events" : "Export Activity", Panel(null, new XElement("div",
-                    new XElement("p", message), new XElement("a", new XAttribute("href", "/licenses"), "Back to Licenses"))));
+                WriteExportMessage(response, featureEvents, status, message);
                 return false;
             }
 
@@ -68,6 +66,13 @@ namespace LicenseServer
             return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents, format));
         }
 
+        private static void WriteExportMessage(HttpListenerResponse response, bool featureEvents, int status, string message)
+        {
+            response.StatusCode = status;
+            WritePage(response, "/licenses", featureEvents ? "Export Feature Events" : "Export Activity", Panel(null, new XElement("div",
+                new XElement("p", message), new XElement("a", new XAttribute("href", "/licenses"), "Back to Licenses"))));
+        }
+
         private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents, string format)
         {
             try
@@ -75,10 +80,31 @@ namespace LicenseServer
                 var filename = featureEvents ? "feature-events" : "license-activity";
                 if (format == "bson-zip")
                 {
-                    response.ContentType = "application/zip";
-                    filename += ".zip";
+                    try
+                    {
+                        var exported = log.ExportBsonArchive(() =>
+                        {
+                            response.ContentType = "application/zip";
+                            response.Headers["Content-Disposition"] = "attachment; filename=\"" + filename + ".zip\"";
+                            response.SendChunked = true;
+                            return response.OutputStream;
+                        }, featureEvents);
+
+                        if (!exported)
+                            WriteExportMessage(response, featureEvents, 404, featureEvents
+                                ? "There are no feature events to export."
+                                : "There is no license activity to export.");
+                    }
+                    catch (ActivityLog.OversizedBsonRecordException exception)
+                    {
+                        WriteExportMessage(response, featureEvents, 422, exception.Message);
+                    }
+
+                    response.Close();
+                    return;
                 }
-                else if (format == "bson")
+
+                if (format == "bson")
                 {
                     response.ContentType = "application/bson";
                     filename += ".bson";
@@ -91,9 +117,7 @@ namespace LicenseServer
 
                 response.Headers["Content-Disposition"] = "attachment; filename=\"" + filename + "\"";
                 response.SendChunked = true;
-                if (format == "bson-zip")
-                    log.ExportBsonArchive(response.OutputStream, featureEvents);
-                else if (format == "bson")
+                if (format == "bson")
                     log.ExportBson(response.OutputStream, featureEvents);
                 else
                 {
