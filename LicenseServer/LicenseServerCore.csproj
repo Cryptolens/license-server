@@ -20,7 +20,7 @@
     
   <Copyright>Copyright © 2019 - 2023 Cryptolens AB</Copyright>
     
-  <Version Condition="'$(LicenseServerReleaseVersion)' == ''">2.14.0-rc.1.2026-12-10</Version>
+  <Version Condition="'$(LicenseServerReleaseVersion)' == ''">2.14.0-rc.2.2026-12-10</Version>
   <Version Condition="'$(LicenseServerReleaseVersion)' != ''">$(LicenseServerReleaseVersion)</Version>
     
   <AssemblyName>LicenseServer</AssemblyName>

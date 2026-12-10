@@ -45,9 +45,9 @@ On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/
 On Windows, build the release archives in WSL using the .NET 10 SDK installed inside WSL. Keep both the checkout and the build output on the WSL Linux filesystem, for example `~/src/license-server` and its `artifacts/` directory. Paths under `/mnt/c` use the Windows filesystem. Packaging from the Linux filesystem preserves the executable permissions needed by the Linux and macOS launchers, including the Linux launchers in `binaries.zip`.
 
 ```bash
-bash scripts/package-release.sh linux 2.14.0-rc.1.2026-12-10
-bash scripts/package-release.sh win 2.14.0-rc.1.2026-12-10
-bash scripts/package-release.sh osx 2.14.0-rc.1.2026-12-10
+bash scripts/package-release.sh linux 2.14.0-rc.2.2026-12-10
+bash scripts/package-release.sh win 2.14.0-rc.2.2026-12-10
+bash scripts/package-release.sh osx 2.14.0-rc.2.2026-12-10
 ```
 
 Use the actual server release version as the argument. Publish folders and archives go under `artifacts/`. The `scripts/package-linux.sh` command is also available for building Linux packages.
@@ -66,8 +66,8 @@ CI also creates `binaries.zip`. It includes the legacy `net461/`, `net5.0/`, and
 To build the ZIP locally, generate the Linux packages first and then run:
 
 ```bash
-bash scripts/package-linux.sh 2.14.0-rc.1.2026-12-10
-bash scripts/package-binaries.sh 2.14.0-rc.1.2026-12-10
+bash scripts/package-linux.sh 2.14.0-rc.2.2026-12-10
+bash scripts/package-binaries.sh 2.14.0-rc.2.2026-12-10
 ```
 
 ### Building the server yourself
