@@ -18,13 +18,9 @@
     
   <PackageId>LicenseServer</PackageId>
     
-  <AssemblyVersion Condition="'$(LicenseServerReleaseVersion)' == ''">2.12.3.0</AssemblyVersion>
-    
-  <FileVersion Condition="'$(LicenseServerReleaseVersion)' == ''">2.12.3.0</FileVersion>
-    
   <Copyright>Copyright © 2019 - 2023 Cryptolens AB</Copyright>
     
-  <Version Condition="'$(LicenseServerReleaseVersion)' == ''">2.12</Version>
+  <Version Condition="'$(LicenseServerReleaseVersion)' == ''">2.14.0-rc.1.2026-12-10</Version>
   <Version Condition="'$(LicenseServerReleaseVersion)' != ''">$(LicenseServerReleaseVersion)</Version>
     
   <AssemblyName>LicenseServer</AssemblyName>
@@ -50,8 +46,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LicenseServer.Tests" />
-    <AssemblyMetadata Include="LicenseServerReleaseVersion" Value="$(LicenseServerReleaseVersion)"
-                      Condition="'$(LicenseServerReleaseVersion)' != ''" />
+    <AssemblyMetadata Include="LicenseServerReleaseVersion" Value="$(Version)" />
     <EmbeddedResource Include="Web\layout.html;Web\server.css;Web\license-actions.js;Web\DevolensFullLogo.svg;Web\DevolensCircleLogo.svg;Web\favicon.ico;Web\OpenSans.ttf;Web\OpenSans-LICENSE.txt">
       <LogicalName>LicenseServer.Web.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

@@ -140,7 +140,7 @@ namespace LicenseServer
             }
 
             var server = new XElement("dl", new XAttribute("class", "settings"),
-                Field("Version", Program.versionInfo),
+                Field("Version", Program.DisplayVersion),
                 Field("Listening Port", Program.port));
 
             var overview = new XElement("div", new XAttribute("class", "overview"),
