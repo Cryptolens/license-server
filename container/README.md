@@ -80,25 +80,25 @@ Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1
 
 ## Verify an offline bundle
 
-Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.13-container.3`. Substitute the filename of the archive you built.
+Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.1`. Substitute the filename of the archive you built.
 
 ```sh
-gpgv --keyring ./release-keys.gpg license-server-2.13-container.3-linux-amd64.tar.gz.asc license-server-2.13-container.3-linux-amd64.tar.gz
+gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.1-linux-amd64.tar.gz.asc license-server-2.14.0-rc.1-linux-amd64.tar.gz
 ```
 
 Then check the SHA-256 digest in the directory containing the download. Continue after both checks pass.
 
 | Terminal | Checksum command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\license-server-2.13-container.3-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
-| macOS Terminal | `shasum -a 256 -c license-server-2.13-container.3-linux-amd64.tar.gz.sha256` |
-| Linux | `sha256sum -c license-server-2.13-container.3-linux-amd64.tar.gz.sha256` |
+| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.1-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
+| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.1-linux-amd64.tar.gz.sha256` |
+| Linux | `sha256sum -c license-server-2.14.0-rc.1-linux-amd64.tar.gz.sha256` |
 
 Extract the verified archive with your archive utility, or run the following for a first installation. The extracted folder contains `image.tar`, `compose.yaml`, this guide and an SPDX software inventory.
 
 ```sh
 mkdir license-server
-tar -xzf license-server-2.13-container.3-linux-amd64.tar.gz -C license-server
+tar -xzf license-server-2.14.0-rc.1-linux-amd64.tar.gz -C license-server
 cd license-server
 ```
 

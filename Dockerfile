@@ -4,7 +4,9 @@ COPY LicenseServer/LicenseServerCore.csproj LicenseServer/
 RUN dotnet restore LicenseServer/LicenseServerCore.csproj -p:TargetFrameworks=net10.0
 COPY LicenseServer/*.cs LicenseServer/
 COPY LicenseServer/Web/ LicenseServer/Web/
+ARG LICENSE_SERVER_RELEASE_VERSION
 RUN dotnet publish LicenseServer/LicenseServerCore.csproj -c Release -f net10.0 --no-restore \
+    -p:LicenseServerReleaseVersion="$LICENSE_SERVER_RELEASE_VERSION" \
     -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false -p:UseAppHost=false -o /out
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0-noble

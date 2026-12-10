@@ -42,7 +42,7 @@
     <!-- The newer native SQLite bundle requires glibc 2.34. Keep older Linux hosts supported in the portable packages. -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.15" Condition="'$(UseLegacySqliteBundle)' == 'true'" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.11" Condition="'$(UseLegacySqliteBundle)' == 'true'" />
-    <PackageReference Include="MessagePack" Version="2.2.85" />
+    <PackageReference Include="MessagePack" Version="2.5.307" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Newtonsoft.Json.Bson" Version="1.0.3" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="5.0.0" />
@@ -73,12 +73,4 @@
     <PlatformTarget>AnyCPU</PlatformTarget>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(TargetFramework)' == 'net5.0'">
-    <PackageReference Include="MessagePack">
-      <Version>2.2.85</Version>
-    </PackageReference>
-  </ItemGroup>
-
-
-  
 </Project>
