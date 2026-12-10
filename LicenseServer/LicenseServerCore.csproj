@@ -60,6 +60,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net461'">
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Web" />
   </ItemGroup>
 
