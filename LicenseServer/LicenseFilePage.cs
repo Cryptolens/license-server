@@ -22,7 +22,8 @@ namespace LicenseServer
             new XElement("label", "File format",
                 new XElement("select", new XAttribute("name", "format"),
                     new XElement("option", new XAttribute("value", "bson"), "BSON"),
-                    new XElement("option", new XAttribute("value", "csv"), "CSV"))),
+                    new XElement("option", new XAttribute("value", "csv"), "CSV"),
+                    new XElement("option", new XAttribute("value", "bson-zip"), "ZIP of BSON files (large reports)"))),
             AdminPasswordField(), ActionFooter("Download")));
 
         internal static bool BeginActivityExport(HttpListenerContext context, ActivityLog log)
@@ -60,22 +61,39 @@ namespace LicenseServer
             }
 
             // Requests without a format retain the original CSV behavior.
-            if (format != null && format != "csv" && format != "bson")
-                return Reject(400, "Choose BSON or CSV.");
+            if (format != null && format != "csv" && format != "bson" && format != "bson-zip")
+                return Reject(400, "Choose BSON, CSV, or a ZIP of BSON files.");
 
             // The download owns this response. The license request loop can serve the next activation immediately.
-            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents, format == "bson"));
+            return System.Threading.ThreadPool.QueueUserWorkItem(_ => SendActivityDownload(response, log, featureEvents, format));
         }
 
-        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents, bool bson)
+        private static void SendActivityDownload(HttpListenerResponse response, ActivityLog log, bool featureEvents, string format)
         {
             try
             {
-                response.ContentType = bson ? "application/bson" : "text/csv; charset=utf-8";
-                var filename = (featureEvents ? "feature-events" : "license-activity") + (bson ? ".bson" : ".csv");
+                var filename = featureEvents ? "feature-events" : "license-activity";
+                if (format == "bson-zip")
+                {
+                    response.ContentType = "application/zip";
+                    filename += ".zip";
+                }
+                else if (format == "bson")
+                {
+                    response.ContentType = "application/bson";
+                    filename += ".bson";
+                }
+                else
+                {
+                    response.ContentType = "text/csv; charset=utf-8";
+                    filename += ".csv";
+                }
+
                 response.Headers["Content-Disposition"] = "attachment; filename=\"" + filename + "\"";
                 response.SendChunked = true;
-                if (bson)
+                if (format == "bson-zip")
+                    log.ExportBsonArchive(response.OutputStream, featureEvents);
+                else if (format == "bson")
                     log.ExportBson(response.OutputStream, featureEvents);
                 else
                 {
