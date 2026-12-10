@@ -1,6 +1,10 @@
 {
   "releases": [
     {
+      "version": "2.14.0-rc.2.2026-12-10",
+      "description": "Adds stable feature event IDs and seat cooldown counts to offline reports. Large reports can be exported as a ZIP of BSON files, with clear messages for empty logs and oversized records."
+    },
+    {
       "version": "2.14.0-rc.1.2026-12-10",
       "description": "Release candidate for testing offline license management. Includes self-contained .NET 10 and .NET 6 packages for Linux, Windows, and macOS on x64 and ARM64, alongside the legacy builds in binaries.zip."
     },

@@ -28,6 +28,20 @@ namespace LicenseServer
                 event_name TEXT NOT NULL, value INTEGER NOT NULL, currency TEXT NOT NULL,
                 metadata TEXT NOT NULL, client_event_id TEXT UNIQUE)";
             command.ExecuteNonQuery();
+
+            command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('feature_events') WHERE name = 'event_uuid'";
+            if ((long)command.ExecuteScalar() == 0)
+            {
+                command.CommandText = @"ALTER TABLE feature_events ADD event_uuid TEXT;
+                    UPDATE feature_events SET event_uuid = lower(hex(randomblob(16)));
+                    CREATE UNIQUE INDEX ux_feature_events_uuid ON feature_events(event_uuid);
+                    CREATE TRIGGER assign_feature_event_uuid AFTER INSERT ON feature_events
+                    WHEN NEW.event_uuid IS NULL
+                    BEGIN
+                        UPDATE feature_events SET event_uuid = lower(hex(randomblob(16))) WHERE id = NEW.id;
+                    END;";
+                command.ExecuteNonQuery();
+            }
         }
 
         private static JToken ReadJson(string json)
