@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 using System.Net;
 using System.Threading;
@@ -30,7 +31,23 @@ namespace LicenseServer
 {
     class Program
     {
-        public const string versionInfo = "v2.13 (2024-04-25)" ;
+        internal static string DisplayVersion { get; } = GetDisplayVersion();
+
+        private static string GetDisplayVersion()
+        {
+            var assembly = typeof(Program).Assembly;
+            var metadata = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .FirstOrDefault(attribute => attribute.Key == "LicenseServerReleaseVersion");
+            var releaseVersion = metadata?.Value ?? assembly.GetName().Version.ToString();
+
+            var candidate = Regex.Match(releaseVersion, @"^(?<version>\d+\.\d+\.\d+)-rc\.(?<number>\d+)\.(?<date>\d{4}-\d{2}-\d{2})$");
+            if (!candidate.Success)
+                return $"v{releaseVersion}";
+
+            var version = Version.Parse(candidate.Groups["version"].Value);
+            var display = version.ToString(version.Build == 0 ? 2 : 3);
+            return $"v{display} ({candidate.Groups["date"].Value}, release candidate {candidate.Groups["number"].Value})";
+        }
 
         public const string ServiceName = "license-server";
 
@@ -116,10 +133,7 @@ namespace LicenseServer
         {
             LicenseFileErrors.Clear();
             var activationSources = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            var releaseVersion = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(attribute => attribute.Key == "LicenseServerReleaseVersion")?.Value;
-            var displayVersion = releaseVersion == null ? versionInfo : $"v{releaseVersion}";
-            Console.WriteLine($"Cryptolens License Server {displayVersion}\n");
+            Console.WriteLine($"Cryptolens License Server {DisplayVersion}\n");
 
             var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
