@@ -103,6 +103,20 @@ namespace LicenseServer.Tests
 #pragma warning restore SYSLIB5006
 
             var relay = Read();
+            var mixed = OfflinePackage.Sign(JsonConvert.SerializeObject(config), OfflinePackage.OnlineConfigFormat, privateKey);
+            Assert.False(OfflinePackage.ReadSignedConfiguration(mixed, publicKey, false, true, out _).MlDsaOnlyOnline);
+            Assert.Throws<InvalidDataException>(() =>
+                OfflinePackage.ReadSignedConfiguration(mixed, publicKey, false, true, out _, requireMlDsaOnlyOnlineConfig: true));
+
+            var rsaPayload = MessagePack.MessagePackSerializer.Serialize(policy);
+            var rsaExport = Convert.ToBase64String(MessagePack.MessagePackSerializer.Serialize(new SerializedLSC
+            {
+                LSC = rsaPayload,
+                Signature = this.publisher.SignData(rsaPayload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            }));
+            Assert.NotNull(Helpers.ReadConfiguration(rsaExport, policy.RSAPublicKey));
+            Assert.Throws<InvalidDataException>(() =>
+                OfflinePackage.ReadSignedConfiguration(rsaExport, publicKey, false, false, out _, requireMlDsaOnlyOnlineConfig: true));
             Assert.True(relay.MlDsaOnlyOnline);
             Assert.False(LocalSigningPolicy.FromConfiguration(relay).RsaEnabled);
             Assert.False(LocalSigningPolicy.FromConfiguration(relay).MlDsaEnabled);
@@ -137,7 +151,7 @@ namespace LicenseServer.Tests
                 OfflinePackage.MlDsaOnlyOnlineConfigFormat, privateKey);
 
             LicenseServerConfiguration Read() =>
-                OfflinePackage.ReadSignedConfiguration(Sign(), publicKey, false, true, out _);
+                OfflinePackage.ReadSignedConfiguration(Sign(), publicKey, false, false, out _, requireMlDsaOnlyOnlineConfig: true);
         }
 
         [Fact]
@@ -173,6 +187,11 @@ namespace LicenseServer.Tests
             Assert.Null(trust.Refresh(expected, accessTokenFingerprint, NoConnection, now, out var cached));
             Assert.Same(verified, cached);
             Assert.NotNull(trust.Refresh(expected, "different-token", NoConnection, now, out _));
+            Assert.Null(trust.Refresh(expected, "different-token", () => valid, now, out var secondVerified));
+            Assert.Null(trust.Refresh(expected, accessTokenFingerprint, NoConnection, now, out var firstCached));
+            Assert.Same(verified, firstCached);
+            Assert.Null(trust.Refresh(expected, "different-token", NoConnection, now, out var secondCached));
+            Assert.Same(secondVerified, secondCached);
 
             Assert.Null(trust.Refresh(expected, accessTokenFingerprint, () => valid, now, out _));
             Assert.NotNull(trust.Refresh(expected, accessTokenFingerprint, () => otherIssuer.Sign(claims.ToString(Formatting.None)), now, out _));
@@ -261,11 +280,39 @@ namespace LicenseServer.Tests
                 var hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
                 AssertSigned(await Call("Activate", "assigned", "fixture-token"), "assigned");
                 await hosted;
+                // Recreate the previous schema with the verified entry still bound to the first token.
+                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = @"CREATE TABLE online_mldsa_licenses AS
+                        SELECT publisher_key_id,product_id,license_key,envelope,token_binding,signed_at,expires_at
+                        FROM online_mldsa_licenses_by_token;
+                        DROP TABLE online_mldsa_licenses_by_token;";
+                    command.ExecuteNonQuery();
+                }
+
+                ConfigureServer();
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("GetKey", "assigned", "second-token"), "assigned");
+                await hosted;
                 Assert.Null(Program.NamedAssignments.Change(key, "local-seat", false));
+
+                foreach (var status in new[] { HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.GatewayTimeout })
+                {
+                    ConfigureServer();
+                    hosted = RespondUpstream("{\"result\":1}", status);
+                    AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
+                    await hosted;
+                    hosted = RespondUpstream("{\"result\":1}", status);
+                    AssertSigned(await Call("Activate", "local-seat", "fixture-token"), "local-seat");
+                    await hosted;
+                }
 
                 currentUpstream = unavailableUrl;
                 ConfigureServer(); // Fresh verifier and assignments store, same SQLite file.
                 Assert.Equal(1, Result(await Call("GetKey", "assigned", "other-token")));
+                AssertSigned(await Call("GetKey", "assigned", "second-token"), "local-seat");
                 AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
                 AssertSigned(await Call("Activate", "local-seat", "fixture-token"), "local-seat");
                 Assert.Equal(1, Result(await Call("Activate", "unassigned", "fixture-token")));
@@ -275,8 +322,8 @@ namespace LicenseServer.Tests
                 {
                     connection.Open();
                     using var command = connection.CreateCommand();
-                    command.CommandText = "UPDATE online_mldsa_licenses SET envelope = '{}'";
-                    Assert.Equal(1, command.ExecuteNonQuery());
+                    command.CommandText = "UPDATE online_mldsa_licenses_by_token SET envelope = '{}'";
+                    Assert.Equal(2, command.ExecuteNonQuery());
                 }
                 ConfigureServer();
                 Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
@@ -285,12 +332,19 @@ namespace LicenseServer.Tests
                 hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
                 AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
                 await hosted;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("GetKey", "assigned", "second-token"), "local-seat");
+                await hosted;
                 hosted = RespondUpstream("{\"result\":1}");
                 Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
                 await hosted;
-                currentUpstream = unavailableUrl;
                 ConfigureServer();
+                hosted = RespondUpstream("{\"result\":1}", HttpStatusCode.ServiceUnavailable);
                 Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
+                await hosted;
+                hosted = RespondUpstream("{\"result\":1}", HttpStatusCode.ServiceUnavailable);
+                AssertSigned(await Call("GetKey", "assigned", "second-token"), "local-seat");
+                await hosted;
             }
             finally
             {
@@ -326,7 +380,7 @@ namespace LicenseServer.Tests
                 return JObject.Parse(await response.Content.ReadAsStringAsync());
             }
 
-            async Task RespondUpstream(string body)
+            async Task RespondUpstream(string body, HttpStatusCode status = HttpStatusCode.OK)
             {
                 var context = await upstream.GetContextAsync().WaitAsync(client.Timeout);
                 try
@@ -335,6 +389,7 @@ namespace LicenseServer.Tests
                     using var reader = new StreamReader(context.Request.InputStream);
                     Assert.Contains("LicenseFormat=MLDsaV1", await reader.ReadToEndAsync());
                     var bytes = Encoding.UTF8.GetBytes(body);
+                    context.Response.StatusCode = (int)status;
                     context.Response.ContentLength64 = bytes.Length;
                     await context.Response.OutputStream.WriteAsync(bytes);
                 }

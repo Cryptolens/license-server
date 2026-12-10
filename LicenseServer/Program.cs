@@ -151,6 +151,7 @@ namespace LicenseServer
                 !string.IsNullOrEmpty(environmentConfig);
             bool strictMlDsa;
             bool requireOnlineMlDsaConfig;
+            bool requireMlDsaOnlyOnlineConfig;
             OfflineTrust = null;
             OnlineTrust = null;
             MlDsaOnlyOnline = false;
@@ -159,7 +160,8 @@ namespace LicenseServer
             {
                 strictMlDsa = LocalSigningPolicy.ReadSetting(OfflinePackage.StrictSetting, false);
                 requireOnlineMlDsaConfig = LocalSigningPolicy.ReadSetting(OfflinePackage.RequireOnlineConfigSetting, false);
-                if (strictMlDsa && requireOnlineMlDsaConfig)
+                requireMlDsaOnlyOnlineConfig = LocalSigningPolicy.ReadSetting(OfflinePackage.RequireMlDsaOnlyOnlineConfigSetting, false);
+                if (strictMlDsa && (requireOnlineMlDsaConfig || requireMlDsaOnlyOnlineConfig))
                     throw new InvalidOperationException("Strict offline ML-DSA and required online ML-DSA configuration cannot be enabled together.");
             }
             catch (InvalidOperationException ex)
@@ -168,7 +170,8 @@ namespace LicenseServer
                 return;
             }
 
-            var requireSignedConfig = hasConfigFile || useEnvironmentConfig || strictMlDsa || requireOnlineMlDsaConfig;
+            var requireSignedConfig = hasConfigFile || useEnvironmentConfig || strictMlDsa ||
+                requireOnlineMlDsaConfig || requireMlDsaOnlyOnlineConfig;
             if (requireSignedConfig || !string.IsNullOrEmpty(ConfigurationFromCryptolens) || runAsService || hasConfigArgument)
             {
                 var configString = ConfigurationFromCryptolens;
@@ -196,7 +199,7 @@ namespace LicenseServer
                 }
 
                 LicenseServerConfiguration config;
-                if (OfflinePackage.IsEnvelope(configString))
+                if (requireMlDsaOnlyOnlineConfig || OfflinePackage.IsEnvelope(configString))
                 {
                     try
                     {
@@ -204,7 +207,7 @@ namespace LicenseServer
                         if (string.IsNullOrWhiteSpace(trustedRootPem))
                             throw new InvalidDataException(OfflinePackage.RootSetting + " must contain the trusted configuration signing public key in PEM format.");
                         config = OfflinePackage.ReadSignedConfiguration(configString, trustedRootPem,
-                            strictMlDsa, requireOnlineMlDsaConfig, out var offlineTrust);
+                            strictMlDsa, requireOnlineMlDsaConfig, out var offlineTrust, requireMlDsaOnlyOnlineConfig);
                         OfflineTrust = offlineTrust;
                     }
                     catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException ||

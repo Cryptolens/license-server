@@ -19,6 +19,7 @@ namespace LicenseServer
         internal const string RootSetting = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT";
         internal const string StrictSetting = "LICENSE_SERVER_REQUIRE_ML_DSA";
         internal const string RequireOnlineConfigSetting = "LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG";
+        internal const string RequireMlDsaOnlyOnlineConfigSetting = "LICENSE_SERVER_REQUIRE_ML_DSA_ONLY_ONLINE_CONFIG";
 
         // Public keys used for verification come from an installation trust anchor or an already verified configuration.
         internal LicenseServerConfiguration Configuration { get; private set; }
@@ -42,12 +43,20 @@ namespace LicenseServer
         }
 
         internal static LicenseServerConfiguration ReadSignedConfiguration(string text, string rootPem,
-            bool requireOfflineConfig, bool requireOnlineConfig, out OfflinePackage offlineTrust)
+            bool requireOfflineConfig, bool requireOnlineConfig, out OfflinePackage offlineTrust,
+            bool requireMlDsaOnlyOnlineConfig = false)
         {
+            const string onlyOnlineRequired = "This server requires an ML-DSA-only online configuration (MLDsaOnlyOnlineConfigV1).";
+            if (requireMlDsaOnlyOnlineConfig && !IsEnvelope(text))
+                throw new InvalidDataException(onlyOnlineRequired);
+
             var envelope = ReadEnvelope(text);
             var format = (string)envelope["format"];
             offlineTrust = null;
             var mlDsaOnlyOnline = format == MlDsaOnlyOnlineConfigFormat;
+            if (requireMlDsaOnlyOnlineConfig && !mlDsaOnlyOnline)
+                throw new InvalidDataException(onlyOnlineRequired);
+
             if ((format == OnlineConfigFormat || mlDsaOnlyOnline) && !requireOfflineConfig)
             {
                 var json = Verify(envelope, format, rootPem);

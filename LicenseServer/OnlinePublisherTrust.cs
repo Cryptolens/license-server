@@ -27,8 +27,8 @@ namespace LicenseServer
         private readonly DateTimeOffset configurationExpiry;
         private string cacheConnectionString;
         // Online refresh entries are separate from manually imported files and the legacy RSA disk cache.
-        private readonly Dictionary<LAKeyGeneral, (string AccessTokenFingerprint, LAResult License)> refreshed =
-            new Dictionary<LAKeyGeneral, (string, LAResult)>();
+        private readonly Dictionary<(LAKeyGeneral License, string Token), LAResult> refreshed =
+            new Dictionary<(LAKeyGeneral, string), LAResult>();
 
         internal OnlinePublisherTrust(string publisherPem, int cacheDays, DateTimeOffset configurationExpiry)
         {
@@ -110,6 +110,7 @@ namespace LicenseServer
         internal string Refresh(LAKeyGeneral expected, string accessTokenFingerprint, Func<string> fetch,
             DateTimeOffset now, out LAResult entry)
         {
+            var cacheKey = (expected, accessTokenFingerprint);
             try
             {
                 if (configurationExpiry <= now) throw new InvalidDataException("The signing configuration expired.");
@@ -117,9 +118,9 @@ namespace LicenseServer
                 var current = VerifySnapshot(response, expected, now);
                 if (cacheConnectionString == null)
                 {
-                    if (refreshed.TryGetValue(expected, out var previous) && current.SignDate < previous.License.SignDate)
+                    if (refreshed.TryGetValue(cacheKey, out var previous) && current.SignDate < previous.SignDate)
                         throw new InvalidDataException("The hosted license was superseded.");
-                    refreshed[expected] = (accessTokenFingerprint, current);
+                    refreshed[cacheKey] = current;
                 }
                 else
                 {
@@ -137,11 +138,11 @@ namespace LicenseServer
                     entry = ReadSnapshot(expected, accessTokenFingerprint, now);
                     return entry == null ? "The hosted ML-DSA license could not be refreshed and verified." : null;
                 }
-                if (configurationExpiry > now && refreshed.TryGetValue(expected, out var cached) &&
-                    cached.AccessTokenFingerprint == accessTokenFingerprint && cached.License.LicenseKey.Expires > now.UtcDateTime &&
-                    (now.UtcDateTime - cached.License.SignDate).TotalDays < cacheDays)
+                if (configurationExpiry > now && refreshed.TryGetValue(cacheKey, out var cached) &&
+                    cached.LicenseKey.Expires > now.UtcDateTime &&
+                    (now.UtcDateTime - cached.SignDate).TotalDays < cacheDays)
                 {
-                    entry = cached.License;
+                    entry = cached;
                     return null;
                 }
             }
@@ -151,17 +152,9 @@ namespace LicenseServer
                 // A rejection or invalid signature supersedes a cached success.
             }
 
-            refreshed.Remove(expected);
+            refreshed.Remove(cacheKey);
             if (cacheConnectionString != null)
-            {
-                using (var connection = OpenCache())
-                using (var command = CacheCommand(connection, expected))
-                {
-                    command.CommandText = @"DELETE FROM online_mldsa_licenses
-                        WHERE publisher_key_id=$publisher AND product_id=$product AND license_key=$key";
-                    command.ExecuteNonQuery();
-                }
-            }
+                DeleteSnapshot(expected, accessTokenFingerprint);
 
             entry = null;
             return "The hosted ML-DSA license could not be refreshed and verified.";
@@ -183,15 +176,33 @@ namespace LicenseServer
         {
             cacheConnectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
             using (var connection = OpenCache())
+            using (var transaction = connection.BeginTransaction())
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = @"CREATE TABLE IF NOT EXISTS online_mldsa_licenses (
+                command.Transaction = transaction;
+                command.CommandText = @"CREATE TABLE IF NOT EXISTS online_mldsa_licenses_by_token (
                     publisher_key_id TEXT NOT NULL, product_id INTEGER NOT NULL, license_key TEXT NOT NULL,
-                    envelope TEXT NOT NULL, token_binding BLOB NOT NULL, signed_at INTEGER NOT NULL,
-                    expires_at INTEGER NOT NULL, PRIMARY KEY(publisher_key_id,product_id,license_key));
-                    DELETE FROM online_mldsa_licenses WHERE expires_at <= $now;";
+                    token_id TEXT NOT NULL, envelope TEXT NOT NULL, token_binding BLOB NOT NULL,
+                    signed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+                    PRIMARY KEY(publisher_key_id,product_id,license_key,token_id));";
+                command.ExecuteNonQuery();
+
+                command.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='online_mldsa_licenses';";
+                if (command.ExecuteScalar() != null)
+                {
+                    // Older snapshots can still be matched by their existing token binding.
+                    command.CommandText = @"INSERT OR IGNORE INTO online_mldsa_licenses_by_token
+                        (publisher_key_id,product_id,license_key,token_id,envelope,token_binding,signed_at,expires_at)
+                        SELECT publisher_key_id,product_id,license_key,'',envelope,token_binding,signed_at,expires_at
+                        FROM online_mldsa_licenses;
+                        DROP TABLE online_mldsa_licenses;";
+                    command.ExecuteNonQuery();
+                }
+
+                command.CommandText = "DELETE FROM online_mldsa_licenses_by_token WHERE expires_at <= $now;";
                 command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                 command.ExecuteNonQuery();
+                transaction.Commit();
             }
         }
 
@@ -202,27 +213,29 @@ namespace LicenseServer
             return connection;
         }
 
-        private SqliteCommand CacheCommand(SqliteConnection connection, LAKeyGeneral key)
+        private SqliteCommand CacheCommand(SqliteConnection connection, LAKeyGeneral key, string fingerprint)
         {
             var command = connection.CreateCommand();
             command.Parameters.AddWithValue("$publisher", publisherKeyId);
             command.Parameters.AddWithValue("$product", key.ProductId);
             command.Parameters.AddWithValue("$key", key.Key);
+            // Derive a lookup ID separately from the binding of the exact signed envelope.
+            command.Parameters.AddWithValue("$token", Convert.ToBase64String(BindSnapshot(fingerprint, "devolens:online-mldsa:cache-token")));
             return command;
         }
 
         private void SaveSnapshot(LAKeyGeneral key, string fingerprint, string envelope, LAResult license)
         {
             using (var connection = OpenCache())
-            using (var command = CacheCommand(connection, key))
+            using (var command = CacheCommand(connection, key, fingerprint))
             {
-                command.CommandText = @"INSERT INTO online_mldsa_licenses
-                    (publisher_key_id,product_id,license_key,envelope,token_binding,signed_at,expires_at)
-                    VALUES ($publisher,$product,$key,$envelope,$binding,$signed,$expires)
-                    ON CONFLICT(publisher_key_id,product_id,license_key) DO UPDATE SET
+                command.CommandText = @"INSERT INTO online_mldsa_licenses_by_token
+                    (publisher_key_id,product_id,license_key,token_id,envelope,token_binding,signed_at,expires_at)
+                    VALUES ($publisher,$product,$key,$token,$envelope,$binding,$signed,$expires)
+                    ON CONFLICT(publisher_key_id,product_id,license_key,token_id) DO UPDATE SET
                     envelope=excluded.envelope, token_binding=excluded.token_binding,
                     signed_at=excluded.signed_at, expires_at=excluded.expires_at
-                    WHERE online_mldsa_licenses.signed_at <= excluded.signed_at;";
+                    WHERE online_mldsa_licenses_by_token.signed_at <= excluded.signed_at;";
                 command.Parameters.AddWithValue("$envelope", envelope);
                 command.Parameters.AddWithValue("$binding", BindSnapshot(fingerprint, envelope));
                 command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(license.SignDate));
@@ -235,16 +248,38 @@ namespace LicenseServer
             }
         }
 
+        private void DeleteSnapshot(LAKeyGeneral key, string fingerprint)
+        {
+            using (var connection = OpenCache())
+            using (var transaction = connection.BeginTransaction())
+            using (var command = CacheCommand(connection, key, fingerprint))
+            {
+                command.Transaction = transaction;
+                command.CommandText = @"SELECT envelope FROM online_mldsa_licenses_by_token
+                    WHERE publisher_key_id=$publisher AND product_id=$product AND license_key=$key
+                    AND token_id='' AND typeof(envelope)='text' AND length(envelope)<=$limit;";
+                command.Parameters.AddWithValue("$limit", LocalLicenseFiles.MaxFileBytes);
+                var legacyEnvelope = command.ExecuteScalar() as string;
+                command.Parameters.AddWithValue("$legacy", legacyEnvelope == null
+                    ? (object)DBNull.Value : BindSnapshot(fingerprint, legacyEnvelope));
+                command.CommandText = @"DELETE FROM online_mldsa_licenses_by_token
+                    WHERE publisher_key_id=$publisher AND product_id=$product AND license_key=$key
+                    AND (token_id=$token OR (token_id='' AND token_binding=$legacy));";
+                command.ExecuteNonQuery();
+                transaction.Commit();
+            }
+        }
+
         private LAResult ReadSnapshot(LAKeyGeneral key, string fingerprint, DateTimeOffset now)
         {
 #if NET10_0_OR_GREATER
             using (var connection = OpenCache())
-            using (var command = CacheCommand(connection, key))
+            using (var command = CacheCommand(connection, key, fingerprint))
             {
-                command.CommandText = @"SELECT envelope,token_binding FROM online_mldsa_licenses
+                command.CommandText = @"SELECT envelope,token_binding FROM online_mldsa_licenses_by_token
                     WHERE publisher_key_id=$publisher AND product_id=$product AND license_key=$key
-                    AND typeof(envelope) = 'text' AND length(envelope) <= $limit
-                    AND typeof(token_binding) = 'blob' AND length(token_binding) = 32;";
+                    AND token_id IN ($token,'') AND typeof(envelope) = 'text' AND length(envelope) <= $limit
+                    AND typeof(token_binding) = 'blob' AND length(token_binding) = 32 ORDER BY token_id DESC;";
                 command.Parameters.AddWithValue("$limit", LocalLicenseFiles.MaxFileBytes);
                 using (var reader = command.ExecuteReader())
                 {
@@ -314,6 +349,13 @@ namespace LicenseServer
 
         private static bool IsTransportUnavailable(WebException error)
         {
+            if (error.Response is HttpWebResponse response)
+            {
+                return response.StatusCode == HttpStatusCode.BadGateway ||
+                    response.StatusCode == HttpStatusCode.ServiceUnavailable ||
+                    response.StatusCode == HttpStatusCode.GatewayTimeout;
+            }
+
             if (error.Response != null)
                 return false;
 
