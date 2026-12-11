@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2019 - 2023 Cryptolens AB
  * To use the license server, a separate subscription is needed. 
  * Pricing information can be found on the following page: https://cryptolens.io/products/license-server/
@@ -58,6 +58,27 @@ namespace LicenseServer
         public bool AllowOfflineFeatureEvents { get; set; }
         [Key(14)]
         public int? LogRetentionDays { get; set; }
+        [Key(15)]
+        public bool EnableMlDsaResponses { get; set; }
+        [Key(16)]
+        public string MlDsaServerPrivateKey { get; set; }
+        [Key(17)]
+        public string OnlineMlDsaPublisherKey { get; set; }
+
+        // Set only after verifying the dedicated online configuration format.
+        [IgnoreMember]
+        [Newtonsoft.Json.JsonIgnore]
+        internal bool MlDsaOnlyOnline { get; set; }
+
+        // Authenticated JSON configuration carries the ML-DSA publisher identity and offline trust fields.
+        [IgnoreMember]
+        public string MlDsaPublisherKey { get; set; }
+        [IgnoreMember]
+        public string MlDsaPublisherId { get; set; }
+        [IgnoreMember]
+        public string MlDsaServerPublicKey { get; set; }
+        [IgnoreMember]
+        public string OfflineRsaServerPublicKey { get; set; }
 
     }
 

@@ -75,7 +75,11 @@ namespace LicenseServer
             }
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
-                var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments,
+                IEnumerable<LAResult> entries = Program.licenseCache.Values;
+                if (Program.MlDsaOnlyOnline && Program.NamedAssignments != null)
+                    entries = entries.Concat(Program.NamedAssignments.OnlineLicenses);
+
+                var licenses = LicenseList(entries, Program.LicenseFileErrors, Program.NamedAssignments,
                     Program.LocalFiles, Program.localFloatingServer ? Program.FloatingLeases : null);
                 var change = context.Request.QueryString["change"];
                 if (Program.NamedAssignments != null && (change == "assigned" || change == "released"))

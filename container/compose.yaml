@@ -14,6 +14,12 @@ services:
       LICENSE_SERVER_ADMIN_PASSWORD: "${LICENSE_SERVER_ADMIN_PASSWORD:-}"
       cryptolens_configurationstring: "${cryptolens_configurationstring:-}"
       LICENSE_SERVER_CONFIG_FILE: /run/license-server-site/license-server-config.txt
+      LICENSE_SERVER_REQUIRE_ML_DSA: "${LICENSE_SERVER_REQUIRE_ML_DSA:-false}"
+      LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG:
+      LICENSE_SERVER_REQUIRE_ML_DSA_ONLY_ONLINE_CONFIG:
+      LICENSE_SERVER_ML_DSA_CONFIG_ROOT:
+      LICENSE_SERVER_ENABLE_RSA: "${LICENSE_SERVER_ENABLE_RSA:-true}"
+      LICENSE_SERVER_ENABLE_ML_DSA:
     volumes:
       - ./site:/run/license-server-site:ro
       - license-data:/var/lib/license-server
