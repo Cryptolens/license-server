@@ -35,12 +35,7 @@ namespace LicenseServer
             this.publisherPem = publisherPem;
             this.cacheDays = cacheDays;
             this.configurationExpiry = configurationExpiry;
-#if NET10_0_OR_GREATER
-            using (var publisher = OfflinePackage.ImportPublicKey(publisherPem))
-                publisherKeyId = Convert.ToHexString(SHA256.HashData(publisher.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
-#else
-            throw new InvalidOperationException("Online ML-DSA refresh requires the .NET 10 License Server build.");
-#endif
+            publisherKeyId = OfflinePackage.PublicKeyId(publisherPem);
         }
 
         internal string ReadVerifiedClaims(string response, LAKeyGeneral expected, DateTimeOffset now)
@@ -48,25 +43,9 @@ namespace LicenseServer
             if (configurationExpiry <= now || string.IsNullOrEmpty(response) || response.Length > LocalLicenseFiles.MaxFileBytes)
                 throw new InvalidDataException("The signing configuration expired or the hosted response is too large.");
 
-            var envelope = OfflinePackage.Parse(response);
-            if (envelope["result"]?.Type != JTokenType.Integer || (int)envelope["result"] != 0)
-                throw new InvalidDataException("The hosted server rejected the license request.");
-
-            var payload = Convert.FromBase64String((string)envelope["signedPayload"] ?? "");
-            var signature = Convert.FromBase64String((string)envelope["signature"] ?? "");
-#if NET10_0_OR_GREATER
-            using (var publisher = OfflinePackage.ImportPublicKey(publisherPem))
-            {
-                if (!publisher.VerifyData(payload, signature))
-                    throw new InvalidDataException("The hosted license signature could not be verified.");
-            }
-#else
-            throw new InvalidOperationException("Online ML-DSA refresh requires the .NET 10 License Server build.");
-#endif
-            var signed = OfflinePackage.Parse(new UTF8Encoding(false, true).GetString(payload));
-            var claims = signed["license"] as JObject;
-            if ((string)signed["format"] != LocalSigningPolicy.Format || (string)signed["algorithm"] != "ML-DSA-44" ||
-                (string)signed["keyId"] != publisherKeyId || claims?["ProductId"]?.Type != JTokenType.Integer ||
+            var signed = OfflinePackage.ReadSignedLicense(OfflinePackage.Parse(response), publisherPem);
+            var claims = (JObject)signed["license"];
+            if (claims["ProductId"]?.Type != JTokenType.Integer ||
                 (int)claims["ProductId"] != expected.ProductId || claims["Key"]?.Type != JTokenType.String ||
                 !string.Equals((string)claims["Key"], expected.Key, StringComparison.Ordinal))
             {

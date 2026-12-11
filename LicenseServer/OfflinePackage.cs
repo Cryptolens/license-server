@@ -111,7 +111,47 @@ namespace LicenseServer
 
         internal string ReadEntitlement(string envelope)
         {
-            return Verify(ReadEnvelope(envelope), LicenseFormat, Configuration.MlDsaPublisherKey);
+            var file = ReadEnvelope(envelope);
+            if ((string)file["format"] == LicenseFormat)
+                return Verify(file, LicenseFormat, Configuration.MlDsaPublisherKey);
+
+            var signed = ReadSignedLicense(file, Configuration.MlDsaPublisherKey);
+            // Only the verified, publisher-signed authorization permits importing an MLDsaV1 file.
+            if (signed["offlineLicenseServer"]?.Type != JTokenType.Boolean || !(bool)signed["offlineLicenseServer"])
+                throw new InvalidDataException("This ML-DSA license file is not authorized for offline License Server use.");
+
+            return ((JObject)signed["license"]).ToString(Formatting.None);
+        }
+
+        internal static JObject ReadSignedLicense(JObject envelope, string publisherPem)
+        {
+            if (envelope["result"]?.Type != JTokenType.Integer || (int)envelope["result"] != 0 ||
+                envelope["signedPayload"]?.Type != JTokenType.String || envelope["signature"]?.Type != JTokenType.String)
+            {
+                throw new InvalidDataException("A signed ML-DSA license is required.");
+            }
+
+#if NET10_0_OR_GREATER
+            var payload = Convert.FromBase64String((string)envelope["signedPayload"]);
+            var signature = Convert.FromBase64String((string)envelope["signature"]);
+            using (var publisher = ImportPublicKey(publisherPem))
+            {
+                if (!publisher.VerifyData(payload, signature))
+                    throw new InvalidDataException("The publisher license signature could not be verified.");
+
+                var signed = Parse(new UTF8Encoding(false, true).GetString(payload));
+                var publisherKeyId = PublicKeyId(publisher);
+                if ((string)signed["format"] != LocalSigningPolicy.Format || (string)signed["algorithm"] != "ML-DSA-44" ||
+                    (string)signed["keyId"] != publisherKeyId || !(signed["license"] is JObject))
+                {
+                    throw new InvalidDataException("The signed object is not a license from the trusted ML-DSA publisher.");
+                }
+
+                return signed;
+            }
+#else
+            throw new InvalidOperationException("ML-DSA license verification requires the .NET 10 License Server build.");
+#endif
         }
 
         internal static JObject Parse(string text)
@@ -244,17 +284,20 @@ namespace LicenseServer
             PublicKeyId(pem);
         }
 
-        private static string PublicKeyId(string pem)
+        internal static string PublicKeyId(string pem)
         {
 #if NET10_0_OR_GREATER
             using (var key = ImportPublicKey(pem))
-                return Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+                return PublicKeyId(key);
 #else
             throw new InvalidOperationException("Offline ML-DSA packages require the .NET 10 License Server build.");
 #endif
         }
 
 #if NET10_0_OR_GREATER
+        private static string PublicKeyId(MLDsa key) =>
+            Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+
         internal static MLDsa ImportPublicKey(string pem)
         {
             if (!MLDsa.IsSupported)

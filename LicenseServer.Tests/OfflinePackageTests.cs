@@ -19,6 +19,82 @@ namespace LicenseServer.Tests
     public sealed partial class NodeLockedTests
     {
         [Fact]
+        public void OfflineImportRequiresSignedAuthorizationForStandardActivationFiles()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var issuer = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var publisherKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var otherPublisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var config = new LicenseServerConfiguration
+            {
+                Port = 8080, CacheLength = 30, OfflineMode = true, LocalFloatingServer = true,
+                ValidUntil = DateTimeOffset.UtcNow.AddDays(1), MlDsaPublisherId = "test-publisher",
+                MlDsaPublisherKey = publisherKey.ExportSubjectPublicKeyInfoPem(),
+                MlDsaServerPublicKey = issuer.ExportSubjectPublicKeyInfoPem()
+            };
+            var trust = OfflinePackage.ReadConfiguration(
+                OfflinePackage.Sign(JsonConvert.SerializeObject(config), OfflinePackage.ConfigFormat, issuer.ExportPkcs8PrivateKeyPem()),
+                issuer.ExportSubjectPublicKeyInfoPem());
+            var now = DateTimeOffset.UtcNow;
+            var claims = new JObject
+            {
+                ["ProductId"] = key.ProductId, ["Key"] = key.Key, ["SignDate"] = now.AddSeconds(-1).ToUnixTimeSeconds(),
+                ["Expires"] = now.AddDays(7).ToUnixTimeSeconds(), ["Block"] = false, ["MaxNoOfMachines"] = 2,
+                ["ActivatedMachines"] = new JArray()
+            };
+            var publisherKeyId = Convert.ToHexString(SHA256.HashData(publisherKey.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+            var signed = new JObject
+            {
+                ["format"] = LocalSigningPolicy.Format, ["algorithm"] = "ML-DSA-44", ["keyId"] = publisherKeyId,
+                ["license"] = claims
+            };
+
+            var ordinaryFile = Sign(signed, publisherKey);
+            Assert.False(Import(ordinaryFile, out _));
+            var outsideAuthorization = JObject.Parse(ordinaryFile);
+            outsideAuthorization["offlineLicenseServer"] = true;
+            Assert.False(Import(outsideAuthorization.ToString(), out _));
+            signed["offlineLicenseServer"] = "true";
+            Assert.False(Import(Sign(signed, publisherKey), out _));
+            signed["offlineLicenseServer"] = false;
+            Assert.False(Import(Sign(signed, publisherKey), out _));
+            signed["offlineLicenseServer"] = true;
+            Assert.False(Import(Sign(signed, otherPublisher), out _));
+            var forgedAuthorization = JObject.Parse(ordinaryFile);
+            forgedAuthorization["signedPayload"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(signed.ToString(Formatting.None)));
+            Assert.False(Import(forgedAuthorization.ToString(), out _));
+
+            Assert.True(Import(Sign(signed, publisherKey), out var authorized));
+            Assert.Equal(2, authorized.SignedMachineLimit);
+            Assert.True(authorized.PublisherVerified);
+            Assert.True(authorized.HasSignedDeviceList);
+            var legacy = OfflinePackage.Sign(claims.ToString(Formatting.None), OfflinePackage.LicenseFormat, publisherKey.ExportPkcs8PrivateKeyPem());
+            Assert.True(Import(legacy, out var previous));
+            Assert.Equal(authorized.OfflinePublisherPayload, previous.OfflinePublisherPayload);
+
+            bool Import(string file, out LAResult entry) =>
+                Helpers.TryReadLicenseFile(file, "license.skm", null, 30, out _, out entry, out _, trust);
+
+            static string Sign(JObject content, MLDsa signer)
+            {
+                var payload = Encoding.UTF8.GetBytes(content.ToString(Formatting.None));
+                return JsonConvert.SerializeObject(new
+                {
+                    result = 0,
+                    signedPayload = Convert.ToBase64String(payload),
+                    signature = Convert.ToBase64String(signer.SignData(payload))
+                });
+            }
+#pragma warning restore SYSLIB5006
+        }
+
+        [Fact]
         public void OnlineMlDsaConfigurationAuthenticatesThePublisherAndRefreshPolicy()
         {
             if (!MLDsa.IsSupported)

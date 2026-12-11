@@ -424,6 +424,8 @@ Locally managed licenses in ML-DSA-only online mode are stored as signed snapsho
 
 Use the .NET 10 License Server build and an ML-DSA-capable system provider for issuance and operation. The issuer and the running License Server can be on different machines. Keep the configuration issuer's and publisher's ML-DSA-44 private keys on the issuing machines. Provision the trusted issuer **public** key through `LICENSE_SERVER_ML_DSA_CONFIG_ROOT` from an authenticated channel. The server verifies the configuration against that trust anchor and reads the publisher key and response keys from the verified configuration.
 
+In Devolens, select **ML-DSA-44** in a license's Activation File dialog, check **Allow offline License Server use**, and select **Download file only**. This creates a standard `MLDsaV1` file with signed authorization for offline import. Upgrade License Server before using these downloads. Existing `MLDsaOfflineLicenseV1` entitlements remain supported. Ordinary ML-DSA activation files and hosted responses require the signed offline authorization to be eligible for import.
+
 The issuer commands sign trusted JSON exports or policy inputs. Run them with the same authorization you use to issue the corresponding RSA configurations and entitlements. Transfer the signed configuration privately because it includes the server's response private keys.
 
 ~~~sh
