@@ -76,7 +76,7 @@ namespace LicenseServer
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
                 IEnumerable<LAResult> entries = Program.licenseCache.Values;
-                if (Program.MlDsaOnlyOnline && Program.NamedAssignments != null)
+                if (Program.NamedAssignments != null)
                     entries = entries.Concat(Program.NamedAssignments.OnlineLicenses);
 
                 var licenses = LicenseList(entries, Program.LicenseFileErrors, Program.NamedAssignments,

@@ -420,6 +420,10 @@ namespace LicenseServer.Tests
 
             var previousRefresh = Program.attemptToRefresh;
             var previousFloating = Program.localFloatingServer;
+            var previousCache = Program.licenseCache;
+            const string adminPasswordVariable = "LICENSE_SERVER_ADMIN_PASSWORD";
+            var previousAdminPassword = Environment.GetEnvironmentVariable(adminPasswordVariable);
+            var adminPassword = Guid.NewGuid().ToString();
             var flags = new[] { nameof(Program.MlDsaOnlyOnline), nameof(Program.NamedAssignments),
                 nameof(Program.OnlineTrust), nameof(Program.LocalSigning), nameof(Program.LocalFiles) };
             var properties = Array.ConvertAll(flags, name => typeof(Program).GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic));
@@ -428,12 +432,24 @@ namespace LicenseServer.Tests
             {
                 Program.attemptToRefresh = true;
                 Program.localFloatingServer = false;
+                Program.licenseCache = new Dictionary<LAKey, LAResult>();
+                Environment.SetEnvironmentVariable(adminPasswordVariable, adminPassword);
                 ConfigureServer();
 
                 claims["SignDate"] = DateTimeOffset.UtcNow.AddSeconds(1).ToUnixTimeSeconds();
                 var hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
                 AssertSigned(await Call("Activate", "assigned", "fixture-token"), "assigned");
                 await hosted;
+
+                var licensesPage = client.GetStringAsync(new Uri(localUrl, "/licenses"));
+                var dashboardRequest = await local.GetContextAsync().WaitAsync(client.Timeout);
+                try { ServerPages.Serve(dashboardRequest, "test configuration", configuration.ValidUntil); }
+                finally { dashboardRequest.Response.Close(); }
+                var page = await licensesPage;
+                Assert.Contains(key.Key, page);
+                Assert.Contains("Assign Seat", page);
+                Assert.DoesNotContain("No licenses are loaded on this server.", page);
+
                 if (!mlDsaOnly)
                 {
                     AssertRsaSigned(await Call("Activate", "assigned", "fixture-token", format: false));
@@ -459,7 +475,23 @@ namespace LicenseServer.Tests
                 AssertSigned(await Call("GetKey", "assigned", "second-token"), "assigned");
                 claims["SignDate"] = secondClaims["SignDate"];
                 await hosted;
-                Assert.Null(Program.NamedAssignments.Change(key, "local-seat", false));
+                using var assignment = new HttpRequestMessage(HttpMethod.Post, new Uri(localUrl, ServerPages.AssignmentPath))
+                {
+                    Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                    {
+                        ["productId"] = key.ProductId.ToString(),
+                        ["key"] = key.Key,
+                        ["action"] = "assign",
+                        ["machineCode"] = "local-seat",
+                        ["password"] = adminPassword
+                    })
+                };
+                assignment.Headers.Accept.ParseAdd("text/plain");
+                var assignmentResult = client.SendAsync(assignment);
+                var assignmentRequest = await local.GetContextAsync().WaitAsync(client.Timeout);
+                ServerPages.ManageAssignment(assignmentRequest, Program.NamedAssignments, null);
+                using var assignmentResponse = await assignmentResult;
+                Assert.Equal(HttpStatusCode.NoContent, assignmentResponse.StatusCode);
 
                 foreach (var status in new[] { HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.GatewayTimeout })
                 {
@@ -553,6 +585,8 @@ namespace LicenseServer.Tests
             {
                 Program.attemptToRefresh = previousRefresh;
                 Program.localFloatingServer = previousFloating;
+                Program.licenseCache = previousCache;
+                Environment.SetEnvironmentVariable(adminPasswordVariable, previousAdminPassword);
                 for (int i = 0; i < properties.Length; i++)
                     properties[i].SetValue(null, previousValues[i]);
             }
