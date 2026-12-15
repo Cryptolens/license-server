@@ -66,6 +66,19 @@ namespace LicenseServer
                 AdminPasswordField(), ActionFooter("Remove Assignment", "btn-danger")), "btn-default btn-small");
         }
 
+        private static XElement ReleaseFloatingSeatControl(LAKeyGeneral key, LocalSeat seat)
+        {
+            var device = seat.Device;
+            var question = new XElement("p", "Release the floating seat held by ",
+                string.IsNullOrWhiteSpace(device.FriendlyName) ? null : SeatText(device.FriendlyName) + " ",
+                SeatDeviceId(seat, floating: true), "?");
+
+            return LicenseAction("Release Floating Seat", SeatForm(key, "release-floating",
+                HiddenField("leaseId", seat.FloatingLeaseId), question,
+                new XElement("p", "The seat becomes available immediately. The device can request a new lease."),
+                AdminPasswordField(), ActionFooter("Release Floating Seat", "btn-danger")), "btn-default btn-small");
+        }
+
         internal static bool PasswordMatches(string expected, string supplied)
         {
             if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrEmpty(supplied)) return false;
@@ -93,19 +106,21 @@ namespace LicenseServer
                 || (site.IsDefaultPort && string.Equals(site.Host + ":" + site.Port, host, StringComparison.OrdinalIgnoreCase));
         }
 
-        internal static void ManageAssignment(HttpListenerContext context, NodeLockedAssignments named)
+        internal static void ManageAssignment(HttpListenerContext context, NodeLockedAssignments named, FloatingLeaseStore floating)
         {
             var request = context.Request;
             var response = context.Response;
             string change = null;
             bool sentToStore = false;
             LAKeyGeneral key;
+            string result;
             var dialogRequest = request.Headers["Accept"] == "text/plain";
             void Reject(int status, string message)
             {
                 if (!sentToStore && request.HttpMethod == "POST")
                 {
                     var action = change == "release" ? "RemoveAssignment" : change == "assign" ? "AssignSeat" : "ManageAssignments";
+                    if (change == "release-floating") action = "ReleaseFloatingSeat";
                     Program.Activity?.TryRecord(new ActivityEvent(action, default(LAKeyGeneral)), KeyLogStates.Denied);
                 }
                 response.StatusCode = status;
@@ -114,12 +129,13 @@ namespace LicenseServer
                 else
                 {
                     var title = change == "assign" ? "Assign Seat" : change == "release" ? "Remove Assignment" : "License Seats";
+                    if (change == "release-floating") title = "Release Floating Seat";
                     WritePage(response, "/licenses", title, Panel(null, new XElement("div",
                         new XElement("p", message), new XElement("a", new XAttribute("href", "/licenses"), "Back to Licenses"))));
                 }
             }
 
-            if (named == null || string.IsNullOrWhiteSpace(AdminPassword)) { Reject(403, "Local assignment management is disabled."); return; }
+            if (string.IsNullOrWhiteSpace(AdminPassword)) { Reject(403, "Local seat management is disabled."); return; }
             if (request.HttpMethod != "POST") { response.Headers["Allow"] = "POST"; Reject(405, "Submit the form on the Licenses page."); return; }
             if (!IsLocalPost(request))
             { Reject(403, "Submit the form from this server."); return; }
@@ -132,18 +148,33 @@ namespace LicenseServer
                 var form = HttpUtility.ParseQueryString(reader.ReadToEnd(), Encoding.UTF8);
                 change = form["action"];
                 if (!PasswordMatches(AdminPassword, form["password"])) { Reject(403, "The administrator password is incorrect."); return; }
-                if (!int.TryParse(form["productId"], out var product) || string.IsNullOrEmpty(form["key"])
-                    || (change != "assign" && change != "release"))
-                { Reject(400, "Choose a license and assignment action."); return; }
+                if (!int.TryParse(form["productId"], out var product) || string.IsNullOrEmpty(form["key"]))
+                { Reject(400, "Choose a license."); return; }
 
                 key = new LAKeyGeneral { ProductId = product, Key = form["key"] };
-                sentToStore = true;
-                var error = named.Change(key, form["machineCode"], change == "release", form["friendlyName"]);
-                if (error != null) { Reject(409, error); return; }
+                if (change == "release-floating")
+                {
+                    if (floating == null) { Reject(403, "Local floating licensing is disabled."); return; }
+                    if (!Guid.TryParseExact(form["leaseId"], "N", out var leaseId))
+                    { Reject(400, "Choose a floating lease on the Licenses page."); return; }
+
+                    sentToStore = true;
+                    result = floating.ReleaseFromDashboard(key, leaseId) ? "floating-released" : "floating-ended";
+                }
+                else
+                {
+                    if (change != "assign" && change != "release") { Reject(400, "Choose a seat action."); return; }
+                    if (named == null) { Reject(403, "Local assignment management is disabled."); return; }
+
+                    sentToStore = true;
+                    var error = named.Change(key, form["machineCode"], change == "release", form["friendlyName"]);
+                    if (error != null) { Reject(409, error); return; }
+                    result = change == "release" ? "released" : "assigned";
+                }
             }
-            var result = change == "release" ? "released" : "assigned";
+
             response.StatusCode = dialogRequest ? 204 : 303;
-            response.RedirectLocation = $"/licenses?change={result}#{SeatSectionId(key)}";
+            response.RedirectLocation = $"/licenses?change={result}#{SeatSectionId(key, floating: change == "release-floating")}";
             response.Close();
         }
     }

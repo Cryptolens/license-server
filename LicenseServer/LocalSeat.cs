@@ -13,12 +13,14 @@ namespace LicenseServer
         internal ActivationData Device { get; }
         internal DateTime? LastActiveUtc { get; }
         internal long? ReusableAtUnixSeconds { get; }
+        internal string FloatingLeaseId { get; }
 
-        internal LocalSeat(ActivationData device, DateTime? lastActiveUtc, long? reusableAtUnixSeconds = null)
+        internal LocalSeat(ActivationData device, DateTime? lastActiveUtc, long? reusableAtUnixSeconds = null, string floatingLeaseId = null)
         {
             Device = device;
             LastActiveUtc = lastActiveUtc;
             ReusableAtUnixSeconds = reusableAtUnixSeconds;
+            FloatingLeaseId = floatingLeaseId;
         }
     }
 }

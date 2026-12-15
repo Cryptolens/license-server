@@ -1,6 +1,6 @@
 # License Server
 
-> **Note**: a seprate subscription is required to use the license server: https://cryptolens.io/products/license-server/
+> **Note**: a seprate subscription is required to use the license server: https://devolens.com/capability-guides/devolens-license-server
 
 ## Idea
 **Problem**: Large companies tend to have strict policies that restrict certain machines to have direct internet access. This is a problem if we want license files on them to be up-to-date.
@@ -36,7 +36,7 @@ LicenseSerer.exe -config <the configuration string>
 
 ### Packaging self-contained builds
 
-On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads the Linux, Windows, and macOS archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
+On every push to `master`, GitHub Actions reads the first entry in [release-versions.json](release-versions.json), runs the tests, and uploads the Linux, Windows, and macOS archives to the workflow run. To set a new release version, insert a new entry at the top with a three-part version and a short description. For a dated release candidate, append `-rc.N.YYYY-MM-DD` to the version. If the version stays the same, CI builds another set for that commit and stores it with that workflow run.
 
 The packages bundle .NET 10 or .NET 6 for x64 and ARM64. The platform appears in the filename as `linux`, `win`, or `osx`. Windows packages use `.zip`. Linux and macOS packages use `.tar.gz` to preserve the executable permissions. Prefer .NET 10 for new deployments. Microsoft no longer services .NET 6.
 
@@ -46,9 +46,9 @@ On Windows, build the release archives in WSL using the .NET 10 SDK installed in
 
 ```bash
 export LicenseServerMlDsaIssuerPublicKeyFile=/path/to/devolens-issuer-public.pem
-bash scripts/package-release.sh linux 2.14.0
-bash scripts/package-release.sh win 2.14.0
-bash scripts/package-release.sh osx 2.14.0
+bash scripts/package-release.sh linux 2.14.0-rc.2.2026-12-10
+bash scripts/package-release.sh win 2.14.0-rc.2.2026-12-10
+bash scripts/package-release.sh osx 2.14.0-rc.2.2026-12-10
 ```
 
 Use the actual server release version as the argument. Publish folders and archives go under `artifacts/`. The `scripts/package-linux.sh` command is also available for building Linux packages.
@@ -67,8 +67,8 @@ CI also creates `binaries.zip`. It includes the legacy `net461/`, `net5.0/`, and
 To build the ZIP locally, generate the Linux packages first and then run:
 
 ```bash
-bash scripts/package-linux.sh 2.14.0
-bash scripts/package-binaries.sh 2.14.0
+bash scripts/package-linux.sh 2.14.0-rc.2.2026-12-10
+bash scripts/package-binaries.sh 2.14.0-rc.2.2026-12-10
 ```
 
 ### Building the server yourself
@@ -186,7 +186,7 @@ On the local **Licenses** page, expand a license to see its active floating leas
 
 If you want to use [floating licensing](https://help.cryptolens.io/licensing-models/floating) in offline mode (for example, to restrict the maximum number of containers a user can start), it can be done as follows:
 
-1. Visit [https://app.cryptolens.io/extensions/licenseserver](https://app.cryptolens.io/extensions/licenseserver) and copy the "License server configuration" and "RSA Public Key".
+1. On the [License Server configuration page](https://app.cryptolens.io/extensions/licenseserver), enable **Offline Mode** and **Enable Local Floating License Server**, set a positive cache length, and select **Generate Configuration**. Copy the **Configuration Data** and **RSA Public Key**.
 2. When verifying the signature inside your application, please use the RSA Public Key on this page instead of the one you would normally use when your application can access our API. This key will only work with the license server that uses the configuration above.
 3. In the license server project, paste the value of "license server configuration" to `ConfigurationFromCryptolens` variable in `Program.cs`. In newer versions, you can choose to place the configuration string in an environment variable (`cryptolens_configurationstring`) or by supplying it as a command line argument (**-config**).
 4. Compile the license server in release mode.
@@ -205,7 +205,13 @@ var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
 > **Note** If the local license server is enabled, floating license status will not be synchronized with Cryptolens, even if online mode is enabled. Moreover, GetKey request will return the information stored on the local license server and sign it using the local license server's private key. This means that if you have enabled floating licensing offline, you need to use public key that was shown on the [configuration page](https://app.cryptolens.io/extensions/LicenseServer) for both `Activate` and `GetKey` requests.
 
-If you need to deactivate machine earlier, you can use the Deactivate method with `Floating=true`, similar to the way it would have been done when calling Cryptolens' Web API:
+Loading a signed `.skm` file makes the license available. **Active Floating Leases** stays empty until a client requests a lease. Use a test license with a free seat to try the following steps.
+
+1. Set `LICENSE_SERVER_ADMIN_PASSWORD` on the server and restart it. With Docker Compose, run `docker compose up -d` to apply the environment change. Floating seat release works with local node-locked assignments turned off.
+2. From the repository root, run `bash test-requests/seats.sh floating` and enter the product ID and key from **Licenses**. The script uses Bash, curl and Python 3 and defaults to `http://localhost:8080`. Set `LICENSE_SERVER_URL` to the server's base URL if you use another host or port. [Seat test examples](test-requests/README.md)
+3. Refresh **Licenses** on that same server and expand the key. Under **Active Floating Leases**, **Alex (floating demo)** should have a 15-minute lease. Select **Release Floating Seat** beside Alex and confirm with the administrator password. The row disappears and the seat becomes available immediately. The same device can request another lease. This action works for both regular and overdraft seats.
+
+Applications can also release a lease with `Deactivate` and `Floating=true`:
 
 ```cs
 var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "key", MachineCode = "machine", LicenseServerUrl = "http://192.168.0.2:8080", Floating = true });
@@ -240,9 +246,9 @@ Enable **Allow Local Node-Locked Activations** when generating the signed server
 2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
 3. Point the application at the local server, use `SignMethod=1`, and verify the response with the local server public key shown on the configuration page.
 
-To remove a user or device, open its license, select **Remove Assignment** beside the ID, and enter the administrator password. With a positive cooldown, the assignment ends immediately and the seat still counts toward the limit until the time shown under **Seats in Cooldown**. Other available seats can be assigned during that time.
+To remove a user or device, open its license, select **Remove Assignment** beside the ID, and enter the administrator password. The assignment ends immediately. The cooldown starts when the administrator removes the assignment, even if the user's last activation was weeks earlier. With a 30-day cooldown, the seat counts toward the limit for 30 days from removal. **Seats in Cooldown** shows when it becomes available again. Other free seats can be assigned during that time.
 
-With **Allow Local Node-Locked Activations** enabled, the server handles `Activate`, `GetKey` and `Deactivate` locally, regardless of the general offline-mode setting. A regular `Activate` requires an assigned device or user ID. An unknown license or unassigned ID returns a local error. `GetKey` lists the current assignments and, when local floating licensing is enabled, active floating leases. Only the site administrator can release a named assignment. To release a local floating lease, call `Deactivate` with `Floating=true`.
+With **Allow Local Node-Locked Activations** enabled, the server handles `Activate`, `GetKey` and `Deactivate` locally, regardless of the general offline-mode setting. A regular `Activate` requires an assigned device or user ID. An unknown license or unassigned ID returns a local error. `GetKey` lists the current assignments and, when local floating licensing is enabled, active floating leases. Only the site administrator can release a named assignment. For a floating lease, the administrator can select **Release Floating Seat** on **Licenses**, or the application can call `Deactivate` with `Floating=true`.
 
 With both modes enabled, a five-seat license allows five node-locked assignments and five concurrent floating leases. Releasing a node-locked seat stops new signed responses for that ID. Applications that cache responses can continue accepting an earlier signature until their configured freshness interval runs out. Choose a cooldown that covers that interval when overlap matters.
 
@@ -265,9 +271,18 @@ The server initializes each license counter from its signed value and each new l
 
 ##### Resetting a license counter
 
-For five CI runs per day, create a license-key data object named `runs` with an initial integer value of 5. Set the string value of a second data object named `cryptolens_dobjreset` to `[{"Name":"runs","Freq":1,"Default":5}]`. Download the signed activation file and import it on the **Licenses** page. A product-level rule supplies the default for issued files. A rule on the license key replaces the whole list for that license, and an empty list (`[]`) disables resets.
+For five CI runs per day, create the following two data objects on the **same license key** in the publisher dashboard.
 
-For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. The first counter read or change after midnight UTC restores the allowance once, including after downtime. For a frequency greater than one, resets fall on UTC days of the year divisible by `Freq` (1 through 366). The schedule applies to matching license-key counters. Machine counters keep their own balances.
+| Data object | Value to set |
+| --- | --- |
+| `runs` | Integer value `5` |
+| `cryptolens_dobjreset` | String value `[{"Name":"runs","Freq":1,"Default":5}]` |
+
+Download a fresh signed activation file for that key. Import it on **Licenses**, or replace the copy in the activation folder and restart the server. The offline server reads the reset rules included in the signed file. To disable resets for this key, set the rule's string value to `[]` and load a newly signed file.
+
+For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. On a fresh five-run allowance, five calls succeed and the sixth is denied. With `Freq=1`, the first counter read or change after midnight UTC restores the allowance once, including after downtime.
+
+`Freq` accepts values from 1 through 366. A reset is due on UTC days of the year divisible by that number. For example, `Freq=30` selects days 30, 60, 90 and so on. The server has no calendar-month schedule for resetting on the first of every month. The schedule applies to matching license-key counters. Machine counters keep their own balances.
 
 Importing a newer signed file updates the allowance for the current period by the quota difference. If three of five runs have been used, raising the quota to ten leaves seven. Reimporting the same file preserves those seven. A frequency change takes effect after the current period ends. **Export Activity** includes `CounterReset` and `CounterQuotaChanged` events for the affected data objects.
 
@@ -279,7 +294,7 @@ For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:80
 
 ##### Exporting activity
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download**. BSON is the default format for importing into Devolens. Select CSV for a text export. Both formats contain the same events in recorded order.
+Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download**. BSON is the default format for importing into Devolens. Select CSV for a text export. Both formats contain the same events in recorded order. For reports over the 20 MiB dashboard file limit, select **ZIP of BSON files (large reports)** and upload it in Devolens. The dashboard imports the BSON files in order. You can also extract the ZIP and upload the individual files. Each BSON file has its own header and record count, and each individual record must fit within the limit. The export page reports when there are no records or when a particular record is too large to fit in a ZIP part.
 
 Each row has a stable `Id`, UTC `Time`, `Event` and numeric `State`. The server uses Devolens key-log codes where available. For example, `2014` is a regular floating activation, `2015` is an overdraft activation and `2024` is a floating capacity denial. A renewal keeps the same state as a grant and appears as `Renew`.
 
@@ -289,7 +304,7 @@ For results without a hosted code, including `GetKey` and license imports, the s
 
 The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite and the BSON export keep the original identifiers. BSON is a binary format without built-in encryption.
 
-Each BSON export is a stream of BSON documents. The first document contains the report type in format and the schema version in version. Each following event uses the same field names as the CSV. Timestamps use BSON UTC datetimes and event identifiers retain the same text or integer representation as the CSV. The last document contains recordCount so Devolens can detect an incomplete transfer.
+Each BSON export is a stream of BSON documents. The first document contains the report type in format and the schema version in version. Each following event uses the same field names as the CSV. Version 2 adds NodeCooldown to activity records and a persistent EventId to feature records, including rows saved by an earlier release. Timestamps use BSON UTC datetimes and event identifiers retain the same text or integer representation as the CSV. The last document contains recordCount so Devolens can detect an incomplete transfer.
 
 ##### Retaining local logs
 

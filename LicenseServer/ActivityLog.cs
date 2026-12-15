@@ -2,6 +2,7 @@ using System;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json;
@@ -330,24 +331,127 @@ namespace LicenseServer
 
         internal void ExportBson(Stream output, bool featureEvents = false)
         {
-            WriteBsonDocument(output, new JObject
-            {
-                ["format"] = featureEvents ? "feature-events" : "license-activity",
-                ["version"] = 1
-            });
-
+            WriteBsonHeader(output, featureEvents);
             long count = 0;
             ExportRows(featureEvents, _ => { }, (columns, values) =>
             {
-                var record = new JObject();
-                for (int i = 0; i < columns.Length; i++)
-                    record.Add(columns[i], BsonValue(columns[i], values[i]));
-
-                WriteBsonDocument(output, record);
+                WriteBsonRow(output, columns, values);
                 count++;
             });
+            WriteBsonFooter(output, count);
+        }
 
+        // Match Devolens's per-file upload limit. Each entry is independently importable.
+        internal bool ExportBsonArchive(Func<Stream> startDownload, bool featureEvents = false,
+            int maximumPartBytes = 20 * 1024 * 1024)
+        {
+            using (var connection = Open())
+            using (var transaction = connection.BeginTransaction(deferred: true))
+            using (var row = new MemoryStream())
+            using (var header = new MemoryStream())
+            using (var footer = new MemoryStream())
+            {
+                WriteBsonHeader(header, featureEvents);
+                WriteBsonFooter(footer, 0); // The count uses a fixed-width BSON int64.
+                var framingBytes = header.Length + footer.Length;
+
+                // Validate before sending attachment headers, then stream the same SQLite snapshot.
+                var hasRows = false;
+                ReadExportRows(transaction, featureEvents, null, (columns, values) =>
+                {
+                    hasRows = true;
+                    row.SetLength(0);
+                    WriteBsonRow(row, columns, values);
+                    var requiredBytes = framingBytes + row.Length;
+                    if (requiredBytes > maximumPartBytes)
+                    {
+                        var id = values[Array.IndexOf(columns, featureEvents ? "EventId" : "Id")];
+                        throw new OversizedBsonRecordException(id, row.Length, requiredBytes, maximumPartBytes);
+                    }
+                });
+
+                if (!hasRows)
+                    return false;
+
+                using (var archive = new ZipArchive(startDownload(), ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var kind = featureEvents ? "feature-events" : "license-activity";
+                    var partNumber = 0;
+                    long bytes = 0, count = 0;
+                    Stream part = null;
+
+                    void FinishPart()
+                    {
+                        WriteBsonFooter(part, count);
+                        part.Dispose();
+                        part = null;
+                    }
+
+                    try
+                    {
+                        ReadExportRows(transaction, featureEvents, null, (columns, values) =>
+                        {
+                            row.SetLength(0);
+                            WriteBsonRow(row, columns, values);
+                            if (part != null && bytes + row.Length > maximumPartBytes)
+                                FinishPart();
+
+                            if (part == null)
+                            {
+                                var number = (++partNumber).ToString("D4", CultureInfo.InvariantCulture);
+                                part = archive.CreateEntry(kind + "-" + number + ".bson").Open();
+                                header.WriteTo(part);
+                                count = 0;
+                                bytes = framingBytes;
+                            }
+
+                            row.WriteTo(part);
+                            count++;
+                            bytes += row.Length;
+                        });
+
+                        if (part != null)
+                            FinishPart();
+                    }
+                    finally
+                    {
+                        part?.Dispose();
+                    }
+                }
+
+                transaction.Commit();
+                return true;
+            }
+        }
+
+        internal sealed class OversizedBsonRecordException : IOException
+        {
+            internal OversizedBsonRecordException(object eventId, long recordBytes, long requiredBytes, int maximumPartBytes)
+                : base(string.Format(CultureInfo.InvariantCulture,
+                    "Event {0} is {1:N0} bytes in BSON. It needs {2:N0} bytes with the export header and record count. " +
+                    "A ZIP part can contain up to {3:N0} bytes. To inspect the record locally, download the report as CSV or BSON.",
+                    eventId, recordBytes, requiredBytes, maximumPartBytes))
+            {
+            }
+        }
+
+        private static void WriteBsonHeader(Stream output, bool featureEvents) =>
+            WriteBsonDocument(output, new JObject
+            {
+                ["format"] = featureEvents ? "feature-events" : "license-activity",
+                ["version"] = 2
+            });
+
+        private static void WriteBsonFooter(Stream output, long count) =>
             WriteBsonDocument(output, new JObject { ["recordCount"] = count });
+
+        private static void WriteBsonRow(Stream output, string[] columns, object[] values)
+        {
+            var record = new JObject();
+            for (int i = 0; i < columns.Length; i++)
+                record.Add(columns[i], BsonValue(columns[i], values[i]));
+
+            WriteBsonDocument(output, record);
         }
 
         private static JToken BsonValue(string column, object value)
@@ -377,7 +481,16 @@ namespace LicenseServer
         {
             using (var connection = Open())
             using (var transaction = connection.BeginTransaction(deferred: true))
-            using (var command = connection.CreateCommand())
+            {
+                ReadExportRows(transaction, featureEvents, writeHeader, writeRow);
+                transaction.Commit();
+            }
+        }
+
+        private static void ReadExportRows(SqliteTransaction transaction, bool featureEvents,
+            Action<string[]> writeHeader, Action<string[], object[]> writeRow)
+        {
+            using (var command = transaction.Connection.CreateCommand())
             {
                 command.Transaction = transaction;
                 // Use only values recorded with the event. A license or its seat counts can change later.
@@ -386,18 +499,19 @@ namespace LicenseServer
                         strftime('%Y-%m-%dT%H:%M:%SZ', received_at, 'unixepoch') AS ReceivedUtc,
                         product_id AS ProductId, license_key AS LicenseKey, machine_code AS MachineCode,
                         feature_name AS FeatureName, event_name AS EventName, value AS Value, currency AS Currency,
-                        metadata AS Metadata, client_event_id AS ClientEventId FROM feature_events ORDER BY id"
+                        metadata AS Metadata, client_event_id AS ClientEventId, event_uuid AS EventId
+                        FROM feature_events ORDER BY id"
                     : @"SELECT event_id AS Id, strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at, 'unixepoch') AS Time,
                     event AS Event, state AS State, product_id AS Product, license_key AS LicenseKey, device AS MachineCode,
                     strftime('%Y-%m-%dT%H:%M:%SZ', lease_expiry, 'unixepoch') AS FloatingExpires,
                     machine_limit AS MaxNoOfMachines, node_assigned AS NodeMachines, floating_active AS FloatingMachines,
-                    counter_id AS DOId, coalesce(amount, value_after) AS DOIntValue
+                    counter_id AS DOId, coalesce(amount, value_after) AS DOIntValue, node_cooldown AS NodeCooldown
                     FROM key_logs ORDER BY sequence";
 
                 using (var reader = command.ExecuteReader())
                 {
                     var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
-                    writeHeader(columns);
+                    writeHeader?.Invoke(columns);
                     var values = new object[columns.Length];
                     while (reader.Read())
                     {
@@ -418,7 +532,6 @@ namespace LicenseServer
                         writeRow(columns, values);
                     }
                 }
-                transaction.Commit();
             }
         }
 

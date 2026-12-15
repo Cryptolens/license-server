@@ -25,6 +25,7 @@ mkdir "$work/payload" "$work/release"
 : "${LicenseServerMlDsaIssuerPublicKeyFile:?Set LicenseServerMlDsaIssuerPublicKeyFile to the Devolens issuer public PEM path}"
 issuer_sha256=$(sha256sum -- "$LicenseServerMlDsaIssuerPublicKeyFile")
 docker buildx build --platform linux/amd64 --pull --load --tag "$image" \
+    --build-arg "LICENSE_SERVER_RELEASE_VERSION=${image##*:}" \
     --build-arg "LICENSE_SERVER_ISSUER_PEM_SHA256=${issuer_sha256%% *}" \
     --secret "id=license_server_issuer_pem,src=$LicenseServerMlDsaIssuerPublicKeyFile" "$repo"
 docker image save --output "$work/payload/image.tar" "$image"

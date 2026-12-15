@@ -51,7 +51,11 @@ jobs:
             -p:TargetFrameworks=net10.0 -p:LicenseServerOfficialBuild=true \
             -p:LicenseServerMlDsaIssuerPublicKeyFile="$fixture/issuer-public.pem" \
             -p:GeneratePackageOnBuild=false
+          adapter=$(dotnet msbuild LicenseServer.Tests/LicenseServer.Tests.csproj \
+            -p:TargetFramework=net10.0 -getProperty:Pkgxunit_runner_visualstudio)
+          test -f "$adapter/build/net8.0/xunit.runner.visualstudio.testadapter.dll"
           cd LicenseServer.Tests/bin/Release/net10.0
+          cp "$adapter/build/net8.0/"*.dll .
           LICENSE_SERVER_TEST_ISSUER_PRIVATE_KEY_FILE="$fixture/issuer-private.pem" \
           LICENSE_SERVER_REQUIRE_ML_DSA_TESTS=true \
           dotnet vstest LicenseServer.Tests.dll --TestAdapterPath:. \
