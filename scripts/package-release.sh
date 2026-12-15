@@ -10,7 +10,6 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 project="$repo/LicenseServer/LicenseServerCore.csproj"
 platform=$1
 version=$2
-: "${LicenseServerMlDsaIssuerPublicKeyFile:?Set LicenseServerMlDsaIssuerPublicKeyFile to the Devolens issuer public PEM path}"
 output=${3:-"$repo/artifacts"}
 mkdir -p "$output"
 output=$(cd "$output" && pwd)

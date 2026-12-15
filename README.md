@@ -15,7 +15,7 @@ You can run the license server with Docker, use the [pre-built binaries](https:/
 
 ### Docker
 
-Before building from a source checkout, set `LicenseServerMlDsaIssuerPublicKeyFile` to the issuer public PEM path and `LICENSE_SERVER_ISSUER_PEM_SHA256` to its SHA-256 checksum. Follow [Prepare the image](container/README.md#1-prepare-the-image) for the commands. Set `cryptolens_configurationstring` to the signed **Configuration Data** from the [License Server page](https://app.cryptolens.io/extensions/LicenseServer), then run `docker compose up -d` in `container/`.
+The Docker build includes the Devolens issuer public key. Follow [Prepare the image](container/README.md#1-prepare-the-image) to get started. Set `cryptolens_configurationstring` to the signed **Configuration Data** from the [License Server page](https://app.cryptolens.io/extensions/LicenseServer), then run `docker compose up -d` in `container/`.
 
 To distribute the server to an air-gapped site, build and sign the offline bundle on a connected machine using the [packaging script](container/package.sh). The [Docker guide](container/README.md) covers local setup, packaging, and testing the bundle before delivery.
 
@@ -49,7 +49,6 @@ On a build machine with the [.NET 10 SDK](https://dotnet.microsoft.com/download/
 On Windows, build the release archives in WSL using the .NET 10 SDK installed inside WSL. Keep both the checkout and the build output on the WSL Linux filesystem, for example `~/src/license-server` and its `artifacts/` directory. Paths under `/mnt/c` use the Windows filesystem. Packaging from the Linux filesystem preserves the executable permissions needed by the Linux and macOS launchers, including the Linux launchers in `binaries.zip`.
 
 ```bash
-export LicenseServerMlDsaIssuerPublicKeyFile=/path/to/devolens-issuer-public.pem
 bash scripts/package-release.sh linux 2.14.0-rc.2.2026-12-10
 bash scripts/package-release.sh win 2.14.0-rc.2.2026-12-10
 bash scripts/package-release.sh osx 2.14.0-rc.2.2026-12-10
@@ -442,7 +441,7 @@ Locally managed licenses in ML-DSA-only online mode are stored as signed snapsho
 
 ## Issuing and running offline ML-DSA packages
 
-Use the .NET 10 License Server build and an ML-DSA-capable system provider for issuance and operation. The issuer and the running License Server can be on different machines. Keep the configuration issuer's and publisher's ML-DSA-44 private keys on the issuing machines. The official .NET 10 build includes the Devolens issuer public key. The server verifies the configuration with that key before using the publisher and response keys in the file. Developers building for a separate test issuer can pass `-p:LicenseServerMlDsaIssuerPublicKeyFile=/absolute/path/to/test-issuer-public.pem` when compiling. Supply only the public PEM.
+Use the .NET 10 License Server build and an ML-DSA-capable system provider for issuance and operation. The issuer and the running License Server can be on different machines. Keep the configuration issuer's and publisher's ML-DSA-44 private keys on the issuing machines. The .NET 10 build embeds the Devolens issuer public key from `LicenseServer/ConfigurationIssuer.pem`. The server verifies the configuration with that key before using the publisher and response keys in the file. Developers building for a separate test issuer can pass `-p:LicenseServerMlDsaIssuerPublicKeyFile=/absolute/path/to/test-issuer-public.pem` when compiling. Supply only the public PEM. Official builds always use the key in the repository.
 
 In Devolens, select **ML-DSA-44** in a license's Activation File dialog, and select **Download file only** as the account owner with License Server access. This creates a standard `MLDsaV1` file with signed authorization for offline import. Upgrade License Server before using these downloads. Existing `MLDsaOfflineLicenseV1` entitlements remain supported. Ordinary ML-DSA activation files and hosted responses require the signed offline authorization to be eligible for import.
 

@@ -11,12 +11,7 @@ Use Docker Compose to build the server locally and test your application's licen
 
 ## 1. Prepare the image
 
-**For a source build**, open a terminal in the repository's `container/` directory and provide the issuer **public** PEM before continuing to step 2. Compose embeds this key when it builds the image. Use the Devolens public key for Devolens-issued configurations or a separate test key for a local issuer.
-
-```sh
-export LicenseServerMlDsaIssuerPublicKeyFile=/absolute/path/to/issuer-public.pem
-export LICENSE_SERVER_ISSUER_PEM_SHA256="$(openssl dgst -sha256 -r "$LicenseServerMlDsaIssuerPublicKeyFile" | cut -d ' ' -f 1)"
-```
+**For a source build**, open a terminal in the repository's `container/` directory and continue to step 2. Docker embeds the Devolens issuer public key from `LicenseServer/ConfigurationIssuer.pem` when it builds the image.
 
 **To test a packaged build**, verify its signature and checksum, then extract it into a fresh directory outside the source checkout. Run the following command from the extracted directory to load the image. [Verification and extraction commands](#verify-an-offline-bundle)
 
@@ -117,7 +112,7 @@ cd license-server
 
 ## Packaging an offline bundle
 
-On a connected Linux build machine with Docker Compose, Buildx, Syft and GnuPG installed, set `SIGNING_KEY_FINGERPRINT` to the full fingerprint of your OpenPGP signing key and `LicenseServerMlDsaIssuerPublicKeyFile` to the Devolens ML-DSA configuration issuer public PEM path. From the repository root, run the packaging script.
+On a connected Linux build machine with Docker Compose, Buildx, Syft and GnuPG installed, set `SIGNING_KEY_FINGERPRINT` to the full fingerprint of your OpenPGP signing key. From the repository root, run the packaging script.
 
 ```sh
 bash container/package.sh "$SIGNING_KEY_FINGERPRINT"

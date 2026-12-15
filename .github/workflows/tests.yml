@@ -40,7 +40,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
 
-      - name: Test release trust with a disposable issuer
+      - name: Test configuration signatures with a disposable issuer
         shell: bash
         run: |
           fixture=$(mktemp -d)
@@ -48,7 +48,7 @@ jobs:
           openssl genpkey -algorithm ML-DSA-44 -out "$fixture/issuer-private.pem"
           openssl pkey -in "$fixture/issuer-private.pem" -pubout -out "$fixture/issuer-public.pem"
           dotnet build LicenseServer.Tests/LicenseServer.Tests.csproj --configuration Release \
-            -p:TargetFrameworks=net10.0 -p:LicenseServerOfficialBuild=true \
+            -p:TargetFrameworks=net10.0 \
             -p:LicenseServerMlDsaIssuerPublicKeyFile="$fixture/issuer-public.pem" \
             -p:GeneratePackageOnBuild=false
           adapter=$(dotnet msbuild LicenseServer.Tests/LicenseServer.Tests.csproj \

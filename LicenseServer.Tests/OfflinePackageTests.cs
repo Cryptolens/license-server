@@ -95,6 +95,25 @@ namespace LicenseServer.Tests
 #pragma warning restore SYSLIB5006
         }
 
+        [Fact]
+        public void DefaultBuildEmbedsDevolensConfigurationIssuer()
+        {
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LICENSE_SERVER_TEST_ISSUER_PRIVATE_KEY_FILE")))
+                return;
+
+            using var stream = typeof(OfflinePackage).Assembly.GetManifestResourceStream("LicenseServer.ConfigurationIssuer.pem");
+            Assert.NotNull(stream);
+            using var reader = new StreamReader(stream);
+            var pem = reader.ReadToEnd();
+            var fields = PemEncoding.Find(pem);
+            Assert.Equal("PUBLIC KEY", pem[fields.Label]);
+
+            // Hash the DER so Git's line ending conversion cannot change the fingerprint.
+            var der = Convert.FromBase64String(pem[fields.Base64Data]);
+            Assert.Equal("A66B77E9475440A16FA0480CB357265CABA3A24BCB252D903DC3A7103994103D",
+                Convert.ToHexString(SHA256.HashData(der)));
+        }
+
         [Theory]
         [InlineData(OfflinePackage.ConfigFormat)]
         [InlineData(OfflinePackage.OnlineConfigFormat)]
@@ -103,14 +122,7 @@ namespace LicenseServer.Tests
         {
             var fixturePath = Environment.GetEnvironmentVariable("LICENSE_SERVER_TEST_ISSUER_PRIVATE_KEY_FILE");
             if (string.IsNullOrEmpty(fixturePath))
-            {
-                if (typeof(OfflinePackage).Assembly.GetManifestResourceInfo("LicenseServer.ConfigurationIssuer.pem") == null)
-                {
-                    Assert.Throws<InvalidDataException>(() =>
-                        OfflinePackage.ReadPinnedConfiguration("{}", false, false, out _));
-                }
                 return;
-            }
 
             Assert.True(MLDsa.IsSupported);
             var expectedIssuer = File.ReadAllText(fixturePath);

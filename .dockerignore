@@ -4,6 +4,7 @@
 !LicenseServer/
 LicenseServer/**
 !LicenseServer/LicenseServerCore.csproj
+!LicenseServer/ConfigurationIssuer.pem
 !LicenseServer/*.cs
 !LicenseServer/Web/
 !LicenseServer/Web/layout.html
