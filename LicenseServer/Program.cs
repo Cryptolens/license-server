@@ -199,14 +199,12 @@ namespace LicenseServer
                 }
 
                 LicenseServerConfiguration config;
-                if (requireMlDsaOnlyOnlineConfig || OfflinePackage.IsEnvelope(configString))
+                var mlDsaEnvelope = OfflinePackage.UnwrapConfigurationEnvelope(configString);
+                if (requireMlDsaOnlyOnlineConfig || mlDsaEnvelope != null)
                 {
                     try
                     {
-                        var trustedRootPem = Environment.GetEnvironmentVariable(OfflinePackage.RootSetting);
-                        if (string.IsNullOrWhiteSpace(trustedRootPem))
-                            throw new InvalidDataException(OfflinePackage.RootSetting + " must contain the trusted configuration signing public key in PEM format.");
-                        config = OfflinePackage.ReadSignedConfiguration(configString, trustedRootPem,
+                        config = OfflinePackage.ReadPinnedConfiguration(mlDsaEnvelope,
                             strictMlDsa, requireOnlineMlDsaConfig, out var offlineTrust, requireMlDsaOnlyOnlineConfig);
                         OfflineTrust = offlineTrust;
                     }
@@ -519,8 +517,8 @@ namespace LicenseServer
 
             try
             {
-                LocalSigning = LocalSigningPolicy.FromConfiguration(signedConfiguration, strictMlDsa);
-                OfflineTrust?.ValidateResponseKeys(LocalSigning);
+                LocalSigning = OfflineTrust?.CreateSigningPolicy(strictMlDsa)
+                    ?? LocalSigningPolicy.FromConfiguration(signedConfiguration, strictMlDsa);
                 MlDsaPublisherCacheDays = Math.Min(cacheLength, signedCacheLength);
                 if (!string.IsNullOrEmpty(signedConfiguration?.OnlineMlDsaPublisherKey))
                 {

@@ -22,7 +22,11 @@ work=$(mktemp -d "$output_root/.package-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/payload" "$work/release"
 
-docker buildx build --platform linux/amd64 --pull --load --tag "$image" "$repo"
+: "${LicenseServerMlDsaIssuerPublicKeyFile:?Set LicenseServerMlDsaIssuerPublicKeyFile to the Devolens issuer public PEM path}"
+issuer_sha256=$(sha256sum -- "$LicenseServerMlDsaIssuerPublicKeyFile")
+docker buildx build --platform linux/amd64 --pull --load --tag "$image" \
+    --build-arg "LICENSE_SERVER_ISSUER_PEM_SHA256=${issuer_sha256%% *}" \
+    --secret "id=license_server_issuer_pem,src=$LicenseServerMlDsaIssuerPublicKeyFile" "$repo"
 docker image save --output "$work/payload/image.tar" "$image"
 SYFT_CHECK_FOR_APP_UPDATE=false syft scan "docker-archive:$work/payload/image.tar" \
     -o "spdx-json=$work/payload/sbom.spdx.json"

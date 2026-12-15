@@ -147,7 +147,7 @@ namespace LicenseServer
             if (onlineTrust != null && useMlDsa && !managedFile)
             {
                 // Refresh with GetKey so assigning a local seat does not activate a device in the hosted API.
-                var error = onlineTrust.Refresh(newRequest, nvc, identity, out result);
+                var error = onlineTrust.Refresh(newRequest, nvc, identity, out result, recordUnusableLicense: named != null);
                 if (error == null)
                     error = named?.SetOnlinePublisherLicense(identity, result);
                 if (error != null)

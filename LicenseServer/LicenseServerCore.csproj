@@ -68,6 +68,24 @@
     <Reference Include="System.Web" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' and '$(LicenseServerMlDsaIssuerPublicKeyFile)' != ''">
+    <EmbeddedResource Include="$(LicenseServerMlDsaIssuerPublicKeyFile)" LogicalName="LicenseServer.ConfigurationIssuer.pem" />
+  </ItemGroup>
+
+  <Target Name="RequireConfigurationIssuerPin" BeforeTargets="PrepareForBuild"
+          Condition="'$(TargetFramework)' == 'net10.0' and '$(LicenseServerOfficialBuild)' == 'true'">
+    <Error Condition="'$(LicenseServerMlDsaIssuerPublicKeyFile)' == '' or !Exists('$(LicenseServerMlDsaIssuerPublicKeyFile)')"
+           Text="Official .NET 10 License Server builds require LicenseServerMlDsaIssuerPublicKeyFile to point to the Devolens ML-DSA-44 issuer public PEM." />
+  </Target>
+
+  <Target Name="ValidateConfigurationIssuerPin" BeforeTargets="PrepareForBuild"
+          Condition="'$(TargetFramework)' == 'net10.0' and '$(LicenseServerMlDsaIssuerPublicKeyFile)' != ''">
+    <Error Condition="!Exists('$(LicenseServerMlDsaIssuerPublicKeyFile)')"
+           Text="The ML-DSA configuration issuer public PEM file was not found." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('$(LicenseServerMlDsaIssuerPublicKeyFile)')), '\A\s*-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\s*\z'))"
+           Text="The ML-DSA configuration issuer file must contain one public-key PEM block." />
+  </Target>
+
   <!-- Keep both SQLite native libraries beside the portable Framework executable. -->
   <PropertyGroup Condition="'$(TargetFramework)' == 'net461' and '$(PlatformTarget)' == '' and '$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'AnyCPU' or '$(Platform)' == '')">
     <PlatformTarget>AnyCPU</PlatformTarget>

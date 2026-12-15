@@ -37,7 +37,11 @@ jobs:
       - name: Package Linux, Windows, and macOS binaries
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          ISSUER_PUBLIC_KEY_PEM: ${{ vars.LICENSE_SERVER_ML_DSA_ISSUER_PUBLIC_KEY_PEM }}
         run: |
+          : "${ISSUER_PUBLIC_KEY_PEM:?Set the repository variable LICENSE_SERVER_ML_DSA_ISSUER_PUBLIC_KEY_PEM}"
+          export LicenseServerMlDsaIssuerPublicKeyFile="$RUNNER_TEMP/license-server-issuer.pem"
+          printf '%s\n' "$ISSUER_PUBLIC_KEY_PEM" > "$LicenseServerMlDsaIssuerPublicKeyFile"
           for platform in linux win osx; do
             bash scripts/package-release.sh "$platform" "$RELEASE_VERSION"
           done

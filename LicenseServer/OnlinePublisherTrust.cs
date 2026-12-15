@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.IO;
+using System.Linq;
 using System.Net;
 #if NET10_0_OR_GREATER
 using System.Net.Http;
@@ -70,7 +71,8 @@ namespace LicenseServer
             }
         }
 
-        internal string Refresh(HttpWebRequest request, NameValueCollection form, LAKeyGeneral expected, out LAResult entry)
+        internal string Refresh(HttpWebRequest request, NameValueCollection form, LAKeyGeneral expected, out LAResult entry,
+            bool recordUnusableLicense = false)
         {
             var token = form["token"] ?? HttpUtility.ParseQueryString(request.RequestUri.Query)["token"];
             if (string.IsNullOrWhiteSpace(token))
@@ -82,19 +84,31 @@ namespace LicenseServer
             using (var sha256 = SHA256.Create())
             {
                 var fingerprint = Convert.ToBase64String(sha256.ComputeHash(Encoding.UTF8.GetBytes(token)));
-                return Refresh(expected, fingerprint, () => DownloadGetKey(request, token, expected), DateTimeOffset.UtcNow, out entry);
+                return Refresh(expected, fingerprint, () => DownloadGetKey(request, token, expected), DateTimeOffset.UtcNow, out entry, recordUnusableLicense);
             }
         }
 
         internal string Refresh(LAKeyGeneral expected, string accessTokenFingerprint, Func<string> fetch,
-            DateTimeOffset now, out LAResult entry)
+            DateTimeOffset now, out LAResult entry, bool recordUnusableLicense = false)
         {
             var cacheKey = (expected, accessTokenFingerprint);
             try
             {
                 if (configurationExpiry <= now) throw new InvalidDataException("The signing configuration expired.");
                 var response = fetch();
-                var current = VerifySnapshot(response, expected, now);
+                var current = VerifySnapshot(response, expected, now, recordUnusableLicense);
+                if (current.LicenseKey.Block || current.LicenseKey.Expires <= now.UtcDateTime)
+                {
+                    refreshed.Remove(cacheKey);
+                    if (cacheConnectionString != null)
+                        DeleteSnapshot(expected, accessTokenFingerprint);
+
+                    // Let the assignment store record the verified denial for the whole license.
+                    // This snapshot is never a successful per-token fallback.
+                    entry = current;
+                    return null;
+                }
+
                 if (cacheConnectionString == null)
                 {
                     if (refreshed.TryGetValue(cacheKey, out var previous) && current.SignDate < previous.SignDate)
@@ -139,16 +153,35 @@ namespace LicenseServer
             return "The hosted ML-DSA license could not be refreshed and verified.";
         }
 
-        private LAResult VerifySnapshot(string response, LAKeyGeneral expected, DateTimeOffset now)
+        private LAResult VerifySnapshot(string response, LAKeyGeneral expected, DateTimeOffset now,
+            bool recordUnusableLicense = false)
         {
             var claims = ReadVerifiedClaims(response, expected, now);
             var license = Helpers.ReadOfflineLicenseClaims(claims, cacheDays, AllowedFutureSignatureSkew, now);
-            if (!license.HasSignedDeviceList || license.LicenseKey.Block || license.LicenseKey.Expires <= now.UtcDateTime)
+            if (!license.HasSignedDeviceList ||
+                (!recordUnusableLicense && (license.LicenseKey.Block || license.LicenseKey.Expires <= now.UtcDateTime)))
                 throw new InvalidDataException("The hosted license is blocked, expired or missing its device list.");
+
+            var authorization = OfflinePackage.Parse(claims);
+            authorization.Remove("SignDate");
+            var canonical = SortObjectProperties(authorization).ToString(Formatting.None);
+            using (var sha256 = SHA256.Create())
+                license.OnlineClaimsHash = Convert.ToBase64String(sha256.ComputeHash(Encoding.UTF8.GetBytes(canonical)));
 
             license.OnlinePublisherPayload = claims;
             license.OfflinePublisherPayload = null;
             return license;
+        }
+
+        private static JToken SortObjectProperties(JToken token)
+        {
+            if (token is JObject obj)
+                return new JObject(obj.Properties().OrderBy(property => property.Name, StringComparer.Ordinal)
+                    .Select(property => new JProperty(property.Name, SortObjectProperties(property.Value))));
+            if (token is JArray array)
+                return new JArray(array.Select(SortObjectProperties));
+
+            return token;
         }
 
         internal void EnablePersistence(string databasePath)

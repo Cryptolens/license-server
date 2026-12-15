@@ -15,10 +15,12 @@ namespace LicenseServer
         private const string LicenseFileErrorsId = "license-file-errors";
 
         internal static XElement LicenseList(IEnumerable<LAResult> entries, IDictionary<string, string> fileErrors,
-            NodeLockedAssignments named = null, LocalLicenseFiles localFiles = null, FloatingLeaseStore floating = null)
+            NodeLockedAssignments named = null, LocalLicenseFiles localFiles = null, FloatingLeaseStore floating = null,
+            bool showOnlineLeases = false)
         {
             var content = new XElement("div", new XAttribute("class", "license-list"));
             var floatingByLicense = floating?.GetActiveByLicense();
+            var listed = new HashSet<LAKeyGeneral>();
             // A license can be cached in both signing formats. Display its newest copy.
             var licenses = entries.GroupBy(entry => new { entry.LicenseKey.ProductId, entry.LicenseKey.Key })
                 .OrderBy(group => group.Key.ProductId).ThenBy(group => group.Key.Key, StringComparer.Ordinal);
@@ -26,12 +28,24 @@ namespace LicenseServer
             foreach (var group in licenses)
             {
                 var key = new LAKeyGeneral { ProductId = group.Key.ProductId, Key = group.Key.Key };
+                listed.Add(key);
                 var leases = floatingByLicense?[key].ToList();
                 if (named != null && named.TryGetFile(key, out var managed))
                     content.Add(LicenseCard(managed, named, localFiles, leases));
                 else
                     content.Add(LicenseCard(group.OrderByDescending(item => item.SignDate)
                         .ThenByDescending(item => item.ActivationFileName != null).First(), null, localFiles, leases));
+            }
+
+            if (showOnlineLeases && floatingByLicense != null)
+            {
+                // Hosted refresh snapshots are token-bound. A persisted lease can be shown without
+                // reading another caller's snapshot or claiming that its license is currently loaded.
+                foreach (var group in floatingByLicense.Where(group => !listed.Contains(group.Key))
+                    .OrderBy(group => group.Key.ProductId).ThenBy(group => group.Key.Key, StringComparer.Ordinal))
+                {
+                    content.Add(FloatingLeaseCard(group.Key, group.ToList()));
+                }
             }
 
             if (!content.HasElements)
@@ -61,6 +75,18 @@ namespace LicenseServer
                 content.Add(errorPanel);
             }
             return content;
+        }
+
+        private static XElement FloatingLeaseCard(LAKeyGeneral key, List<LocalSeat> leases)
+        {
+            return new XElement("details", new XAttribute("class", "license-card"),
+                new XElement("summary",
+                    new XElement("span", new XElement("span", new XAttribute("class", "summary-label"), "License Key"),
+                        new XElement("code", key.Key),
+                        new XElement("span", new XAttribute("class", "license-seat-counts"), leases.Count + " floating")),
+                    new XElement("span", new XElement("span", new XAttribute("class", "summary-label"), "Product ID"), key.ProductId),
+                    new XElement("span", new XAttribute("class", "license-toggle"), "Details")),
+                new XElement("div", new XAttribute("class", "license-body"), FloatingSeats(leases, key)));
         }
 
         private static XElement LicenseCard(LAResult entry, NodeLockedAssignments named, LocalLicenseFiles localFiles, List<LocalSeat> leases)

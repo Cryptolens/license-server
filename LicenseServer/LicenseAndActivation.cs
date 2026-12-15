@@ -39,6 +39,7 @@ namespace LicenseServer
         internal bool PublisherVerified { get; set; }
         internal string OfflinePublisherPayload { get; set; }
         internal string OnlinePublisherPayload { get; set; }
+        internal string OnlineClaimsHash { get; set; }
         internal List<CounterResetRule> ResetRules { get; set; } = new List<CounterResetRule>();
         internal int? SignedMachineLimit { get; set; }
         internal bool HasSignedDeviceList { get; set; }

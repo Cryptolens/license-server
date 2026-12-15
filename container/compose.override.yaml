@@ -2,6 +2,15 @@
 services:
   license-server:
     image: license-server:local
-    build: ..
+    build:
+      context: ..
+      args:
+        LICENSE_SERVER_ISSUER_PEM_SHA256: "${LICENSE_SERVER_ISSUER_PEM_SHA256:?Set the issuer PEM SHA-256 for the source build}"
+      secrets:
+        - license_server_issuer_pem
     pull_policy: build
     platform: !reset null
+
+secrets:
+  license_server_issuer_pem:
+    file: "${LicenseServerMlDsaIssuerPublicKeyFile:?Set the issuer public PEM path for the source build}"

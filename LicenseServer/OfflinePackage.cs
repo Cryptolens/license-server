@@ -16,7 +16,6 @@ namespace LicenseServer
         internal const string OnlineConfigFormat = "MLDsaOnlineConfigV1";
         internal const string MlDsaOnlyOnlineConfigFormat = "MLDsaOnlyOnlineConfigV1";
         internal const string LicenseFormat = "MLDsaOfflineLicenseV1";
-        internal const string RootSetting = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT";
         internal const string StrictSetting = "LICENSE_SERVER_REQUIRE_ML_DSA";
         internal const string RequireOnlineConfigSetting = "LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG";
         internal const string RequireMlDsaOnlyOnlineConfigSetting = "LICENSE_SERVER_REQUIRE_ML_DSA_ONLY_ONLINE_CONFIG";
@@ -24,9 +23,36 @@ namespace LicenseServer
         // Public keys used for verification come from an installation trust anchor or an already verified configuration.
         internal LicenseServerConfiguration Configuration { get; private set; }
 
-        internal static bool IsEnvelope(string text)
+        internal static string UnwrapConfigurationEnvelope(string text)
         {
-            return text != null && text.TrimStart().StartsWith("{", StringComparison.Ordinal);
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            text = text.Trim();
+            // Existing exports contain JSON. New exports wrap the same JSON in Base64.
+            if (text[0] == '{')
+                return text;
+
+            const int maxEncodedLength = ((LocalLicenseFiles.MaxFileBytes + 2) / 3) * 4;
+            if (text.Length > maxEncodedLength)
+                return null;
+
+            try
+            {
+                var bytes = Convert.FromBase64String(text);
+                if (bytes.Length == 0 || bytes.Length > LocalLicenseFiles.MaxFileBytes || bytes[0] != (byte)'{')
+                    return null;
+
+                return new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+            catch (DecoderFallbackException)
+            {
+                return null;
+            }
         }
 
         internal static OfflinePackage ReadConfiguration(string envelope, string rootPem)
@@ -42,12 +68,27 @@ namespace LicenseServer
             return new OfflinePackage { Configuration = configuration };
         }
 
+        internal static LicenseServerConfiguration ReadPinnedConfiguration(string text,
+            bool requireOfflineConfig, bool requireOnlineConfig, out OfflinePackage offlineTrust,
+            bool requireMlDsaOnlyOnlineConfig = false)
+        {
+            using (var stream = typeof(OfflinePackage).Assembly.GetManifestResourceStream("LicenseServer.ConfigurationIssuer.pem"))
+            {
+                if (stream == null)
+                    throw new InvalidDataException("This License Server build has no pinned ML-DSA configuration issuer public key.");
+
+                using (var reader = new StreamReader(stream))
+                    return ReadSignedConfiguration(text, reader.ReadToEnd(), requireOfflineConfig, requireOnlineConfig,
+                        out offlineTrust, requireMlDsaOnlyOnlineConfig);
+            }
+        }
+
         internal static LicenseServerConfiguration ReadSignedConfiguration(string text, string rootPem,
             bool requireOfflineConfig, bool requireOnlineConfig, out OfflinePackage offlineTrust,
             bool requireMlDsaOnlyOnlineConfig = false)
         {
             const string onlyOnlineRequired = "This server requires an ML-DSA-only online configuration (MLDsaOnlyOnlineConfigV1).";
-            if (requireMlDsaOnlyOnlineConfig && !IsEnvelope(text))
+            if (requireMlDsaOnlyOnlineConfig && (string.IsNullOrWhiteSpace(text) || !text.TrimStart().StartsWith("{", StringComparison.Ordinal)))
                 throw new InvalidDataException(onlyOnlineRequired);
 
             var envelope = ReadEnvelope(text);
@@ -185,6 +226,15 @@ namespace LicenseServer
                 ReadRsaPublicKey(config.OfflineRsaServerPublicKey);
 
             if (config.LogRetentionDays == 0) config.LogRetentionDays = null;
+        }
+
+        internal LocalSigningPolicy CreateSigningPolicy(bool requireMlDsa)
+        {
+            // RSA is available only when the verified offline configuration explicitly authorizes its key.
+            var mlDsaOnly = requireMlDsa || string.IsNullOrEmpty(Configuration.OfflineRsaServerPublicKey);
+            var signing = LocalSigningPolicy.FromConfiguration(Configuration, mlDsaOnly);
+            ValidateResponseKeys(signing);
+            return signing;
         }
 
         internal void ValidateResponseKeys(LocalSigningPolicy signing)

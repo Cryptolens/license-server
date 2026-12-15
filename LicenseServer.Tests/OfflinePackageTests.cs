@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -92,6 +93,77 @@ namespace LicenseServer.Tests
                 });
             }
 #pragma warning restore SYSLIB5006
+        }
+
+        [Theory]
+        [InlineData(OfflinePackage.ConfigFormat)]
+        [InlineData(OfflinePackage.OnlineConfigFormat)]
+        [InlineData(OfflinePackage.MlDsaOnlyOnlineConfigFormat)]
+        public void PinnedIssuerVerifiesConfigurationWithoutAnEnvironmentOverride(string format)
+        {
+            var fixturePath = Environment.GetEnvironmentVariable("LICENSE_SERVER_TEST_ISSUER_PRIVATE_KEY_FILE");
+            if (string.IsNullOrEmpty(fixturePath))
+            {
+                if (typeof(OfflinePackage).Assembly.GetManifestResourceInfo("LicenseServer.ConfigurationIssuer.pem") == null)
+                {
+                    Assert.Throws<InvalidDataException>(() =>
+                        OfflinePackage.ReadPinnedConfiguration("{}", false, false, out _));
+                }
+                return;
+            }
+
+            Assert.True(MLDsa.IsSupported);
+            var expectedIssuer = File.ReadAllText(fixturePath);
+#pragma warning disable SYSLIB5006
+            using var untrustedIssuer = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var publisher = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var serverKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var publisherPem = publisher.ExportSubjectPublicKeyInfoPem();
+            var serverPublicPem = serverKey.ExportSubjectPublicKeyInfoPem();
+            var untrustedPrivatePem = untrustedIssuer.ExportPkcs8PrivateKeyPem();
+#pragma warning restore SYSLIB5006
+            var offline = format == OfflinePackage.ConfigFormat;
+            var config = new LicenseServerConfiguration
+            {
+                Port = 8080,
+                CacheLength = 30,
+                ValidUntil = DateTimeOffset.UtcNow.AddDays(1),
+                OfflineMode = offline,
+                LocalFloatingServer = offline,
+                MlDsaPublisherId = offline ? "test-publisher" : null,
+                MlDsaPublisherKey = offline ? publisherPem : null,
+                MlDsaServerPublicKey = offline ? serverPublicPem : null,
+                OnlineMlDsaPublisherKey = offline ? null : publisherPem
+            };
+            var json = JsonConvert.SerializeObject(config);
+            const string formerOverride = "LICENSE_SERVER_ML_DSA_CONFIG_ROOT";
+            var previousOverride = Environment.GetEnvironmentVariable(formerOverride);
+            try
+            {
+#pragma warning disable SYSLIB5006
+                Environment.SetEnvironmentVariable(formerOverride, untrustedIssuer.ExportSubjectPublicKeyInfoPem());
+#pragma warning restore SYSLIB5006
+                var trusted = OfflinePackage.Sign(json, format, expectedIssuer);
+                Assert.Equal(config.Port, Read(trusted).Port);
+                Assert.Equal(config.Port, Read(Encode(trusted)).Port);
+
+                var untrusted = OfflinePackage.Sign(json, format, untrustedPrivatePem);
+                Assert.Throws<InvalidDataException>(() => Read(Encode(untrusted)));
+
+                var tampered = JObject.Parse(trusted);
+                tampered["payload"] = Encode(json.Replace("8080", "8081"));
+                Assert.Throws<InvalidDataException>(() => Read(Encode(tampered.ToString(Formatting.None))));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(formerOverride, previousOverride);
+            }
+
+            static string Encode(string jsonText) => Convert.ToBase64String(Encoding.UTF8.GetBytes(jsonText));
+
+            LicenseServerConfiguration Read(string configurationText) =>
+                OfflinePackage.ReadPinnedConfiguration(OfflinePackage.UnwrapConfigurationEnvelope(configurationText), offline, !offline, out _,
+                    requireMlDsaOnlyOnlineConfig: format == OfflinePackage.MlDsaOnlyOnlineConfigFormat);
         }
 
         [Fact]
@@ -190,6 +262,7 @@ namespace LicenseServer.Tests
                 LSC = rsaPayload,
                 Signature = this.publisher.SignData(rsaPayload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
             }));
+            Assert.Null(OfflinePackage.UnwrapConfigurationEnvelope(rsaExport));
             Assert.NotNull(Helpers.ReadConfiguration(rsaExport, policy.RSAPublicKey));
             Assert.Throws<InvalidDataException>(() =>
                 OfflinePackage.ReadSignedConfiguration(rsaExport, publicKey, false, false, out _, requireMlDsaOnlyOnlineConfig: true));
@@ -300,8 +373,10 @@ namespace LicenseServer.Tests
             static string NoConnection() => throw new WebException("Unavailable", WebExceptionStatus.ConnectFailure);
         }
 
-        [Fact]
-        public async Task MlDsaOnlyNamedActivationUsesVerifiedDiskCacheAfterRestartOverHttp()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task OnlineNamedActivationUsesVerifiedDiskCacheAfterRestartOverHttp(bool mlDsaOnly)
         {
             if (!MLDsa.IsSupported)
             {
@@ -316,10 +391,12 @@ namespace LicenseServer.Tests
             var issuer = LocalSigningPolicy.FromMlDsaKey(false, publisherKey.ExportPkcs8PrivateKeyPem());
             var configuration = new LicenseServerConfiguration
             {
-                MlDsaOnlyOnline = true,
+                MlDsaOnlyOnline = mlDsaOnly,
                 AllowLocalNodeLockedActivations = true,
                 EnableMlDsaResponses = true,
                 MlDsaPublisherId = "devolens:42",
+                RSAPublicKey = mlDsaOnly ? null : policy.RSAPublicKey,
+                ServerKey = mlDsaOnly ? null : policy.ServerKey,
                 OnlineMlDsaPublisherKey = publisherPem,
                 MlDsaServerPrivateKey = responseKey.ExportPkcs8PrivateKeyPem(),
                 CacheLength = 1,
@@ -328,7 +405,7 @@ namespace LicenseServer.Tests
             var claims = new JObject
             {
                 ["ProductId"] = key.ProductId, ["Key"] = key.Key, ["SignDate"] = Now - 10,
-                ["Expires"] = Now + 3600, ["Block"] = false, ["MaxNoOfMachines"] = 2,
+                ["Expires"] = Now + 3600, ["Block"] = false, ["MaxNoOfMachines"] = 2, ["F1"] = true,
                 ["ActivatedMachines"] = new JArray(new JObject { ["Mid"] = "assigned", ["Time"] = Now - 10 })
             };
             var database = Path.Combine(directory.FullName, "online-test.sqlite");
@@ -353,9 +430,15 @@ namespace LicenseServer.Tests
                 Program.localFloatingServer = false;
                 ConfigureServer();
 
+                claims["SignDate"] = DateTimeOffset.UtcNow.AddSeconds(1).ToUnixTimeSeconds();
                 var hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
                 AssertSigned(await Call("Activate", "assigned", "fixture-token"), "assigned");
                 await hosted;
+                if (!mlDsaOnly)
+                {
+                    AssertRsaSigned(await Call("Activate", "assigned", "fixture-token", format: false));
+                    AssertRsaSigned(await Call("GetKey", "assigned", "fixture-token", format: false));
+                }
                 // Recreate the previous schema with the verified entry still bound to the first token.
                 using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
                 {
@@ -364,13 +447,17 @@ namespace LicenseServer.Tests
                     command.CommandText = @"CREATE TABLE online_mldsa_licenses AS
                         SELECT publisher_key_id,product_id,license_key,envelope,token_binding,signed_at,expires_at
                         FROM online_mldsa_licenses_by_token;
-                        DROP TABLE online_mldsa_licenses_by_token;";
+                        DROP TABLE online_mldsa_licenses_by_token;
+                        ALTER TABLE node_license_files DROP COLUMN online_claims_hash;";
                     command.ExecuteNonQuery();
                 }
 
                 ConfigureServer();
-                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                var secondClaims = new JObject(claims.Properties().Reverse());
+                secondClaims["SignDate"] = (long)claims["SignDate"] + 1;
+                hosted = RespondUpstream(issuer.Sign(secondClaims.ToString(Formatting.None)));
                 AssertSigned(await Call("GetKey", "assigned", "second-token"), "assigned");
+                claims["SignDate"] = secondClaims["SignDate"];
                 await hosted;
                 Assert.Null(Program.NamedAssignments.Change(key, "local-seat", false));
 
@@ -392,7 +479,10 @@ namespace LicenseServer.Tests
                 AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
                 AssertSigned(await Call("Activate", "local-seat", "fixture-token"), "local-seat");
                 Assert.Equal(1, Result(await Call("Activate", "unassigned", "fixture-token")));
-                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token", format: false)));
+                if (mlDsaOnly)
+                    Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token", format: false)));
+                else
+                    AssertRsaSigned(await Call("GetKey", "assigned", "fixture-token", format: false));
 
                 using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString()))
                 {
@@ -421,6 +511,43 @@ namespace LicenseServer.Tests
                 hosted = RespondUpstream("{\"result\":1}", HttpStatusCode.ServiceUnavailable);
                 AssertSigned(await Call("GetKey", "assigned", "second-token"), "local-seat");
                 await hosted;
+
+                // A verified permission change supersedes the older token snapshot across restarts.
+                claims["SignDate"] = (long)claims["SignDate"] + 1;
+                claims["F1"] = false;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
+                await hosted;
+                currentUpstream = unavailableUrl;
+                ConfigureServer();
+                AssertSigned(await Call("Activate", "local-seat", "fixture-token"), "local-seat");
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "second-token")));
+
+                // Same-second conflicting snapshots cannot establish which permissions are current.
+                currentUpstream = upstreamUrl;
+                claims["F1"] = true;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "second-token")));
+                await hosted;
+                currentUpstream = unavailableUrl;
+                ConfigureServer();
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "second-token")));
+
+                // A signed block also supersedes earlier successes for other tokens.
+                currentUpstream = upstreamUrl;
+                claims["SignDate"] = (long)claims["SignDate"] + 1;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                AssertSigned(await Call("GetKey", "assigned", "fixture-token"), "local-seat");
+                await hosted;
+                claims["SignDate"] = (long)claims["SignDate"] + 1;
+                claims["Block"] = true;
+                hosted = RespondUpstream(issuer.Sign(claims.ToString(Formatting.None)));
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "second-token")));
+                await hosted;
+                currentUpstream = unavailableUrl;
+                ConfigureServer();
+                Assert.Equal(1, Result(await Call("GetKey", "assigned", "fixture-token")));
             }
             finally
             {
@@ -434,7 +561,7 @@ namespace LicenseServer.Tests
             {
                 var store = new OnlinePublisherTrust(publisherPem, configuration.CacheLength, configuration.ValidUntil);
                 store.EnablePersistence(database);
-                properties[0].SetValue(null, true);
+                properties[0].SetValue(null, mlDsaOnly);
                 properties[1].SetValue(null, new NodeLockedAssignments(database, configuration, Array.Empty<LAResult>(), errors));
                 properties[2].SetValue(null, store);
                 properties[3].SetValue(null, LocalSigningPolicy.FromConfiguration(configuration));
@@ -445,6 +572,7 @@ namespace LicenseServer.Tests
             {
                 var fields = "ProductId=" + key.ProductId + "&Key=" + key.Key + "&MachineCode=" + machine + "&token=" + token;
                 if (format) fields += "&LicenseFormat=MLDsaV1";
+                else fields += "&Sign=true&SignMethod=1";
                 using var content = new StringContent(fields, Encoding.UTF8, "application/x-www-form-urlencoded");
                 var pending = client.PostAsync(new Uri(localUrl, "/api/key/" + method), content);
                 var context = await local.GetContextAsync().WaitAsync(client.Timeout);
@@ -481,6 +609,14 @@ namespace LicenseServer.Tests
                 Assert.True(responseKey.VerifyData(payload, Convert.FromBase64String((string)response["signature"])));
                 var devices = (JArray)JObject.Parse(Encoding.UTF8.GetString(payload))["license"]["ActivatedMachines"];
                 Assert.Contains(devices, device => (string)device["Mid"] == machine);
+            }
+
+            void AssertRsaSigned(JObject response)
+            {
+                Assert.True(Result(response) == 0, (string)response.GetValue("message", StringComparison.OrdinalIgnoreCase));
+                Assert.True(server.VerifyData(Convert.FromBase64String((string)response.GetValue("LicenseKey", StringComparison.OrdinalIgnoreCase)),
+                    Convert.FromBase64String((string)response.GetValue("Signature", StringComparison.OrdinalIgnoreCase)),
+                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
             }
 
             static HttpListener StartListener(out Uri url)
@@ -532,18 +668,28 @@ namespace LicenseServer.Tests
                 OfflinePackage.ConfigFormat, root.ExportPkcs8PrivateKeyPem());
             Assert.Throws<InvalidDataException>(() => OfflinePackage.ReadConfiguration(configuration, nextPolicy.MlDsaPublisherKey));
             var trust = OfflinePackage.ReadConfiguration(configuration, root.ExportSubjectPublicKeyInfoPem());
-            var signing = LocalSigningPolicy.FromConfiguration(trust.Configuration);
-            trust.ValidateResponseKeys(signing);
+            var signing = trust.CreateSigningPolicy(requireMlDsa: false);
             Assert.True(signing.RsaEnabled);
             Assert.True(signing.MlDsaEnabled);
 
             var wrongResponseKey = LocalSigningPolicy.FromMlDsaKey(true, publisherMlDsa.ExportPkcs8PrivateKeyPem());
             Assert.Throws<InvalidDataException>(() => trust.ValidateResponseKeys(wrongResponseKey));
 
-            var strictSigning = LocalSigningPolicy.FromConfiguration(trust.Configuration, requireMlDsa: true);
-            trust.ValidateResponseKeys(strictSigning);
+            var strictSigning = trust.CreateSigningPolicy(requireMlDsa: true);
             Assert.False(strictSigning.RsaEnabled);
             Assert.True(strictSigning.MlDsaEnabled);
+
+            // The RSA publisher key can remain in the export for assignment migration.
+            // Only the explicit offline RSA response key authorizes local RSA responses.
+            nextPolicy.OfflineRsaServerPublicKey = null;
+            var mlDsaOnlyConfiguration = OfflinePackage.Sign(JsonConvert.SerializeObject(nextPolicy),
+                OfflinePackage.ConfigFormat, root.ExportPkcs8PrivateKeyPem());
+            var mlDsaOnlyTrust = OfflinePackage.ReadConfiguration(mlDsaOnlyConfiguration, root.ExportSubjectPublicKeyInfoPem());
+            var inferredSigning = mlDsaOnlyTrust.CreateSigningPolicy(requireMlDsa: false);
+            Assert.False(inferredSigning.RsaEnabled);
+            Assert.True(inferredSigning.MlDsaEnabled);
+            Assert.NotNull(inferredSigning.ValidateRequest(null, out _));
+            Assert.Null(inferredSigning.ValidateRequest(LocalSigningPolicy.Format, out _));
 
             var licensePath = Path.Combine(directory.FullName, "license.skm");
             var rsaSource = File.ReadAllText(licensePath);

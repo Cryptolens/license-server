@@ -172,6 +172,9 @@ namespace LicenseServer
 
         internal IEnumerable<KeyValuePair<LAKeyGeneral, LocalSeat>> ActiveByExpiry(IEnumerable<LAKey> loadedLicenses)
         {
+            if (loadedLicenses == null)
+                return ReadActive(null, byExpiry: true);
+
             var loaded = new HashSet<LAKeyGeneral>(loadedLicenses.Select(LocalLicenseFiles.Identity));
             return ReadActive(null, byExpiry: true).Where(pair => loaded.Contains(pair.Key));
         }

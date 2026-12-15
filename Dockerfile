@@ -4,7 +4,11 @@ COPY LicenseServer/LicenseServerCore.csproj LicenseServer/
 RUN dotnet restore LicenseServer/LicenseServerCore.csproj -p:TargetFrameworks=net10.0
 COPY LicenseServer/*.cs LicenseServer/
 COPY LicenseServer/Web/ LicenseServer/Web/
-RUN dotnet publish LicenseServer/LicenseServerCore.csproj -c Release -f net10.0 --no-restore \
+ARG LICENSE_SERVER_ISSUER_PEM_SHA256
+RUN --mount=type=secret,id=license_server_issuer_pem,required=true \
+    echo "$LICENSE_SERVER_ISSUER_PEM_SHA256  /run/secrets/license_server_issuer_pem" | sha256sum --check && \
+    dotnet publish LicenseServer/LicenseServerCore.csproj -c Release -f net10.0 --no-restore \
+    -p:LicenseServerOfficialBuild=true -p:LicenseServerMlDsaIssuerPublicKeyFile=/run/secrets/license_server_issuer_pem \
     -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false -p:UseAppHost=false -o /out
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0-resolute
