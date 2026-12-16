@@ -160,6 +160,40 @@ namespace LicenseServer.Tests
             Assert.Empty(page.Descendants("form"));
         }
 
+        [Fact]
+        public void OnlineFloatingLeasesAppearWithoutALoadedLicenseAfterRestart()
+        {
+            Assert.NotNull(Grant(store, "online-device", key: "hosted-license"));
+            var reopened = new FloatingLeaseStore(DatabasePath);
+            var noLoadedLicenses = Array.Empty<LAResult>();
+            var noFileErrors = new System.Collections.Generic.Dictionary<string, string>();
+
+            var licenses = ServerPages.LicenseList(noLoadedLicenses, noFileErrors,
+                floating: reopened, showOnlineLeases: true);
+            Assert.DoesNotContain("No licenses are loaded", licenses.Value);
+            Assert.Contains("hosted-license", licenses.Value);
+            Assert.Contains("Active Floating Leases (1)", licenses.Value);
+            Assert.Contains("online-device", licenses.Value);
+            Assert.Contains("No licenses are loaded", ServerPages.LicenseList(noLoadedLicenses, noFileErrors, floating: reopened).Value);
+
+            var overview = ServerPages.Overview("Online ML-DSA", null, 0, floating: reopened.ActiveByExpiry(null));
+            var leaseLink = overview.Descendants("a").Single(link => link.Value == "hosted-license");
+            var anchor = ((string)leaseLink.Attribute("href")).Split('#').Last();
+            Assert.Contains(licenses.Descendants("section"), section => (string)section.Attribute("id") == anchor);
+
+            var loaded = new LAResult
+            {
+                LicenseKey = new SKM.V3.LicenseKey { ProductId = 1, Key = "hosted-license" },
+                SignDate = DateTime.UtcNow
+            };
+            var merged = ServerPages.LicenseList(new[] { loaded }, noFileErrors, floating: reopened, showOnlineLeases: true);
+            Assert.Single(merged.Descendants("details"), card => (string)card.Attribute("class") == "license-card");
+
+            Assert.True(reopened.Release(1, "hosted-license", "online-device"));
+            Assert.Contains("No licenses are loaded", ServerPages.LicenseList(noLoadedLicenses, noFileErrors,
+                floating: reopened, showOnlineLeases: true).Value);
+        }
+
         private static string Grant(FloatingLeaseStore database, string machine, int limit = 2, int product = 1, string key = "sample")
         {
             return database.TryGrant(product, key, machine, null, null, 120, limit, lease => lease.Mid);

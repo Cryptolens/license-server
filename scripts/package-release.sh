@@ -35,7 +35,7 @@ for framework in net10.0 net6.0; do
 
         dotnet publish "$project" --configuration Release --framework "$framework" \
             --runtime "$runtime" --self-contained true \
-            -p:TargetFrameworks="$framework" -p:GeneratePackageOnBuild=false \
+            -p:TargetFrameworks="$framework" -p:GeneratePackageOnBuild=false -p:LicenseServerOfficialBuild=true \
             -p:LicenseServerReleaseVersion="$version" -p:UseAppHost=true --output "$folder"
 
         cp "$repo/LICENSE" "$folder/LICENSE"

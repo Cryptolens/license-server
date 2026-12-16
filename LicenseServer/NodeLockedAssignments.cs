@@ -12,6 +12,7 @@ namespace LicenseServer
         private readonly LicenseServerConfiguration policy;
         private readonly ActivityLog activity;
         private readonly Dictionary<LAKeyGeneral, LAResult> files = new Dictionary<LAKeyGeneral, LAResult>();
+        internal IEnumerable<LAResult> OnlineLicenses => files.Values.Where(file => file.OnlinePublisherPayload != null);
         internal int CooldownDays => policy.ReassignmentCooldownDays ?? 0;
 
         internal NodeLockedAssignments(string databasePath, LicenseServerConfiguration policy,
@@ -20,7 +21,8 @@ namespace LicenseServer
             this.policy = policy;
             this.activity = activity ?? new ActivityLog(databasePath);
             if (activity == null) this.activity.Initialize();
-            if (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)
+            bool mlDsaPolicy = policy.MlDsaOnlyOnline || !string.IsNullOrWhiteSpace(policy.MlDsaPublisherKey);
+            if ((!mlDsaPolicy && (string.IsNullOrWhiteSpace(policy.RSAPublicKey) || string.IsNullOrWhiteSpace(policy.ServerKey)))
                 || policy.CacheLength <= 0 || policy.ReassignmentCooldownDays < 0)
                 throw new InvalidOperationException("Local assignments require a signed configuration with signing keys and a positive cache length.");
 
@@ -33,7 +35,7 @@ namespace LicenseServer
                 command.CommandText = @"
                     CREATE TABLE IF NOT EXISTS node_license_files (
                         product_id INTEGER NOT NULL, license_key TEXT NOT NULL, publisher TEXT NOT NULL,
-                        signed_at INTEGER NOT NULL, PRIMARY KEY(product_id, license_key));
+                        signed_at INTEGER NOT NULL, online_claims_hash TEXT, PRIMARY KEY(product_id, license_key));
                     CREATE TABLE IF NOT EXISTS node_assignments (
                         product_id INTEGER NOT NULL, license_key TEXT NOT NULL, machine_code TEXT NOT NULL,
                         assigned_at INTEGER NOT NULL, friendly_name TEXT, reusable_at INTEGER, last_active_at INTEGER,
@@ -44,6 +46,12 @@ namespace LicenseServer
                 if ((long)command.ExecuteScalar() == 0)
                 {
                     command.CommandText = "ALTER TABLE node_assignments ADD COLUMN last_active_at INTEGER";
+                    command.ExecuteNonQuery();
+                }
+                command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('node_license_files') WHERE name='online_claims_hash'";
+                if ((long)command.ExecuteScalar() == 0)
+                {
+                    command.CommandText = "ALTER TABLE node_license_files ADD COLUMN online_claims_hash TEXT";
                     command.ExecuteNonQuery();
                 }
                 transaction.Commit();
@@ -87,23 +95,44 @@ namespace LicenseServer
 
         internal string RegisterFile(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key, LAResult entry)
         {
+            if (policy.MlDsaOnlyOnline && entry.OnlinePublisherPayload == null)
+                return "A verified online ML-DSA license is required.";
+            if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
+                return "An ML-DSA publisher entitlement is required.";
+
             if (!entry.HasSignedAssignmentFields || entry.LicenseKey.MaxNoOfMachines < 0)
                 return "Local assignments require a signed machine limit and device list in the license file.";
             var age = DateTime.UtcNow - entry.SignDate;
-            if (age.TotalDays < 0 || age.TotalDays >= policy.CacheLength)
+            var futureSkew = entry.OnlinePublisherPayload != null ? OnlinePublisherTrust.AllowedFutureSignatureSkew : TimeSpan.Zero;
+            if (age < -futureSkew || age.TotalDays >= policy.CacheLength)
                 return "The license file needs a current publisher signature.";
 
             using (var command = Command(connection, transaction, key))
             {
                 command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(entry.SignDate));
-                command.Parameters.AddWithValue("$publisher", policy.RSAPublicKey);
+                // The signed configuration can retain the legacy publisher identifier to migrate existing assignments.
+                var publisherId = string.IsNullOrWhiteSpace(policy.RSAPublicKey)
+                    ? "ML-DSA:" + policy.MlDsaPublisherId : policy.RSAPublicKey;
+                command.Parameters.AddWithValue("$publisher", publisherId);
                 command.CommandText = "SELECT COUNT(*) FROM node_license_files WHERE product_id=$product AND license_key=$key";
                 var firstImport = (long)command.ExecuteScalar() == 0;
-                command.CommandText = @"INSERT INTO node_license_files(product_id,license_key,publisher,signed_at)
-                    VALUES ($product,$key,$publisher,$signed)
-                    ON CONFLICT(product_id,license_key) DO UPDATE SET signed_at = excluded.signed_at
-                    WHERE publisher = excluded.publisher AND signed_at <= excluded.signed_at;";
-                if (command.ExecuteNonQuery() == 0) return "A newer license file or a different publisher is registered for these assignments.";
+                command.Parameters.AddWithValue("$hash", (object)entry.OnlineClaimsHash ?? DBNull.Value);
+                // Keep the newest signed state. Conflicting online claims at the same timestamp
+                // cannot be ordered, so neither version is usable until a newer snapshot arrives.
+                command.CommandText = @"INSERT INTO node_license_files(product_id,license_key,publisher,signed_at,online_claims_hash)
+                    VALUES ($product,$key,$publisher,$signed,$hash)
+                    ON CONFLICT(product_id,license_key) DO UPDATE SET
+                        signed_at = excluded.signed_at,
+                        online_claims_hash = CASE
+                            WHEN signed_at = excluded.signed_at AND online_claims_hash IS NOT NULL
+                                AND online_claims_hash <> excluded.online_claims_hash THEN ''
+                            ELSE excluded.online_claims_hash END
+                    WHERE publisher = excluded.publisher AND
+                        (signed_at < excluded.signed_at OR (signed_at = excluded.signed_at AND
+                            (online_claims_hash IS NULL OR excluded.online_claims_hash IS NOT NULL)));";
+                if (command.ExecuteNonQuery() == 0 &&
+                    (entry.OnlineClaimsHash == null || !MatchesRegisteredSnapshot(connection, transaction, key, entry)))
+                    return "A newer license file or a different publisher is registered for these assignments.";
                 if (firstImport)
                 {
                     int unidentified = 0;
@@ -143,8 +172,27 @@ namespace LicenseServer
             else files[key] = entry;
         }
 
+        internal string SetOnlinePublisherLicense(LAKeyGeneral key, LAResult entry)
+        {
+            if (entry?.OnlinePublisherPayload == null)
+            {
+                if (TryGetFile(key, out var current) && current.OnlinePublisherPayload != null) SetFile(key, null);
+                return null;
+            }
+
+            using (var connection = Open())
+            using (var transaction = connection.BeginTransaction(deferred: false))
+            {
+                var error = RegisterFile(connection, transaction, key, entry);
+                if (error != null) return error;
+                transaction.Commit();
+                SetFile(key, entry);
+                return null;
+            }
+        }
+
         internal string SignedResponse(LAKeyGeneral key, bool getKey, string machineCode, FloatingLeaseStore floating,
-            ActivityEvent entry = null)
+            ActivityEvent entry = null, Func<string, string> mlDsaSigner = null)
         {
             entry = entry ?? new ActivityEvent(getKey ? "GetKey" : "Activate", key, machineCode);
             entry.LocalNodes = true;
@@ -170,7 +218,8 @@ namespace LicenseServer
                     machines.AddRange(leases.Select(Helpers.FloatingResponseDevice));
                 }
 
-                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey, preservePublisherFields: true);
+                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey,
+                    preservePublisherFields: true, mlDsaSigner: mlDsaSigner);
                 if (!getKey)
                 {
                     using (var command = Command(connection, transaction, key))
@@ -207,6 +256,10 @@ namespace LicenseServer
             out LAResult entry, bool checkNamedCapacity, ActivityEvent activation = null)
         {
             if (!files.TryGetValue(key, out entry)) return "A verified activation file is required for this license.";
+            if (policy.MlDsaOnlyOnline && entry.OnlinePublisherPayload == null)
+                return "A verified online ML-DSA license is required.";
+            if (!string.IsNullOrEmpty(policy.MlDsaPublisherKey) && entry.OfflinePublisherPayload == null)
+                return "An ML-DSA publisher entitlement is required.";
             var now = DateTime.UtcNow;
             if (policy.ValidUntil.UtcDateTime <= now) return "The signed server configuration has expired.";
             if (entry.LicenseKey.Block)
@@ -215,12 +268,12 @@ namespace LicenseServer
                 return "The license is blocked.";
             }
             if (entry.LicenseKey.Expires <= now) return "The license has expired.";
-            if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate > now)
+            var futureSkew = entry.OnlinePublisherPayload != null ? OnlinePublisherTrust.AllowedFutureSignatureSkew : TimeSpan.Zero;
+            if ((now - entry.SignDate).TotalDays >= policy.CacheLength || entry.SignDate - now > futureSkew)
                 return "The license file needs a current publisher signature.";
             using (var command = Command(connection, transaction, key))
             {
-                command.CommandText = "SELECT signed_at FROM node_license_files WHERE product_id=$product AND license_key=$key";
-                if (Convert.ToInt64(command.ExecuteScalar()) != Helpers.ToUnixTimestamp(entry.SignDate))
+                if (!MatchesRegisteredSnapshot(connection, transaction, key, entry))
                     return "The activation file has been updated. Restart with the current file.";
                 if (checkNamedCapacity && entry.LicenseKey.MaxNoOfMachines > 0)
                 {
@@ -234,6 +287,23 @@ namespace LicenseServer
                 }
             }
             return null;
+        }
+
+        private bool MatchesRegisteredSnapshot(SqliteConnection connection, SqliteTransaction transaction, LAKeyGeneral key, LAResult entry)
+        {
+            using (var command = Command(connection, transaction, key))
+            {
+                var publisherId = string.IsNullOrWhiteSpace(policy.RSAPublicKey)
+                    ? "ML-DSA:" + policy.MlDsaPublisherId : policy.RSAPublicKey;
+                command.Parameters.AddWithValue("$publisher", publisherId);
+                command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(entry.SignDate));
+                command.Parameters.AddWithValue("$hash", (object)entry.OnlineClaimsHash ?? DBNull.Value);
+                command.CommandText = @"SELECT 1 FROM node_license_files
+                    WHERE product_id=$product AND license_key=$key AND publisher=$publisher AND (
+                        ($hash IS NULL AND online_claims_hash IS NULL AND signed_at=$signed) OR
+                        (online_claims_hash=$hash AND signed_at>=$signed));";
+                return command.ExecuteScalar() != null;
+            }
         }
 
         internal List<LocalSeat> Active(LAKeyGeneral key)
@@ -339,8 +409,7 @@ namespace LicenseServer
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 command.Parameters.AddWithValue("$id", id);
                 command.Parameters.AddWithValue("$now", now);
-                command.CommandText = "SELECT signed_at FROM node_license_files WHERE product_id=$product AND license_key=$key";
-                if (Convert.ToInt64(command.ExecuteScalar()) != Helpers.ToUnixTimestamp(file.SignDate))
+                if (!MatchesRegisteredSnapshot(connection, transaction, key, file))
                     return "The activation file has been updated. Restart with the current file.";
 
                 if (release)

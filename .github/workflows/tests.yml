@@ -30,3 +30,34 @@ jobs:
 
       - name: Run license server tests
         run: dotnet test LicenseServer.Tests/LicenseServer.Tests.csproj --configuration Release
+
+  test-pinned-issuer:
+    name: Tests (pinned ML-DSA issuer)
+    runs-on: ubuntu-latest
+    container: mcr.microsoft.com/dotnet/sdk:10.0-resolute
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+
+      - name: Test configuration signatures with a disposable issuer
+        shell: bash
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -f -- "$fixture/issuer-private.pem" "$fixture/issuer-public.pem"; rmdir -- "$fixture"' EXIT
+          openssl genpkey -algorithm ML-DSA-44 -out "$fixture/issuer-private.pem"
+          openssl pkey -in "$fixture/issuer-private.pem" -pubout -out "$fixture/issuer-public.pem"
+          dotnet build LicenseServer.Tests/LicenseServer.Tests.csproj --configuration Release \
+            -p:TargetFrameworks=net10.0 \
+            -p:LicenseServerMlDsaIssuerPublicKeyFile="$fixture/issuer-public.pem" \
+            -p:GeneratePackageOnBuild=false
+          adapter=$(dotnet msbuild LicenseServer.Tests/LicenseServer.Tests.csproj \
+            -p:TargetFramework=net10.0 -getProperty:Pkgxunit_runner_visualstudio)
+          test -f "$adapter/build/net8.0/xunit.runner.visualstudio.testadapter.dll"
+          cd LicenseServer.Tests/bin/Release/net10.0
+          cp "$adapter/build/net8.0/"*.dll .
+          LICENSE_SERVER_TEST_ISSUER_PRIVATE_KEY_FILE="$fixture/issuer-private.pem" \
+          LICENSE_SERVER_REQUIRE_ML_DSA_TESTS=true \
+          dotnet vstest LicenseServer.Tests.dll --TestAdapterPath:. \
+            --TestCaseFilter:'FullyQualifiedName~PinnedIssuer|FullyQualifiedName~MlDsaOnlyOnlineFormatDisablesRsa' \
+            -- RunConfiguration.TreatNoTestsAsError=true

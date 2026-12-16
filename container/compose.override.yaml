@@ -2,6 +2,7 @@
 services:
   license-server:
     image: license-server:local
-    build: ..
+    build:
+      context: ..
     pull_policy: build
     platform: !reset null

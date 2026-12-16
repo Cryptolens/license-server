@@ -11,7 +11,7 @@ Use Docker Compose to build the server locally and test your application's licen
 
 ## 1. Prepare the image
 
-**For a source build**, open a terminal in the repository's `container/` directory and continue to step 2. Compose builds the image when you start the server.
+**For a source build**, open a terminal in the repository's `container/` directory and continue to step 2. Docker embeds the Devolens issuer public key from `LicenseServer/ConfigurationIssuer.pem` when it builds the image.
 
 **To test a packaged build**, verify its signature and checksum, then extract it into a fresh directory outside the source checkout. Run the following command from the extracted directory to load the image. [Verification and extraction commands](#verify-an-offline-bundle)
 
@@ -23,11 +23,13 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 ## 2. Set the configuration
 
-Select **Generate Configuration** on the License Server page and copy **Configuration Data**. Set the deployment secret `cryptolens_configurationstring` to that value. The default port and activation folder work as generated. To test offline licensing, put the signed `.skm` files for the site in `site/licenses/` beside `compose.yaml` before starting. [License Server page](https://app.cryptolens.io/extensions/LicenseServer)
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), select **Generate Configuration** and **Download configuration**. Create `site/licenses/` beside `compose.yaml` and save the downloaded file as `site/license-server-config.txt`. The file can contain private signing keys. Limit access to the server and its administrators and check the [file permissions](#site-settings-and-updates). For offline use, put activation files in `site/licenses/`.
+
+Alternatively, set the deployment secret `cryptolens_configurationstring` to **Configuration Data**. Compose uses the file only when this variable is empty or unset.
 
 Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. The data volume stores uploads and assignments. Manage files placed in `site/licenses/` from that folder.
 
-For offline seat tests, enable **Offline Mode** and set a positive cache length in the signed configuration. Select **Enable Local Floating License Server** to issue and release floating leases. Select **Allow Local Node-Locked Activations** if you also want to assign named users or devices. Each mode can be tested independently.
+For offline seat tests, choose **Offline** and set a positive **Cache Length** in the signed configuration. Select **Enable Local Floating License Server** to issue and release floating leases. Select **Allow Local Node-Locked Activations** if you also want to assign named users or devices. Each mode can be tested independently.
 
 <details>
 <summary>Paste the configuration in a terminal</summary>
@@ -80,25 +82,25 @@ Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1
 
 ## Verify an offline bundle
 
-Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.2.2026-12-10`. Substitute the filename of the archive you built.
+Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.3.2026-12-16`. Substitute the filename of the archive you built.
 
 ```sh
-gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz.asc license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz
+gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.asc license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz
 ```
 
 Then check the SHA-256 digest in the directory containing the download. Continue after both checks pass.
 
 | Terminal | Checksum command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
-| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz.sha256` |
-| Linux | `sha256sum -c license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz.sha256` |
+| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
+| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
+| Linux | `sha256sum -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
 
 Extract the verified archive with your archive utility, or run the following for a first installation. The extracted folder contains `image.tar`, `compose.yaml`, this guide and an SPDX software inventory.
 
 ```sh
 mkdir license-server
-tar -xzf license-server-2.14.0-rc.2.2026-12-10-linux-amd64.tar.gz -C license-server
+tar -xzf license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -C license-server
 cd license-server
 ```
 
@@ -106,7 +108,7 @@ cd license-server
 
 - **Configuration file.** With the deployment variable unset or empty, Compose reads `site/license-server-config.txt`. Keep the file private and readable by container user ID `1654`. On Linux, `chmod 600 site/license-server-config.txt`, `setfacl -m u:1654:x site` and `setfacl -m u:1654:r site/license-server-config.txt` grant that access. For restricted license files, run `setfacl -R -m u:1654:rX site/licenses`.
 - **Renewal and ports.** After updating a deployment secret, run `docker compose up -d`. After replacing a signed file, run `docker compose up -d --force-recreate`. An invalid or expired signed value stops the server. To change the host port, set `LICENSE_SERVER_PORT` before starting.
-- **Offline floating licenses.** Enable **Offline Mode** and **Enable Local Floating License Server** with a positive cache length. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
+- **Offline floating licenses.** Choose **Offline**, turn on **Enable Local Floating License Server**, and set a positive **Cache Length**. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
 - **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, assigned seats, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
 - **First upgrade from in-memory floating seats.** Stop the old server and allow its outstanding floating leases to expire before issuing seats from the upgraded server. The old server has no persisted leases to import.
 

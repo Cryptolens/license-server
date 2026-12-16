@@ -75,8 +75,13 @@ namespace LicenseServer
             }
             else if (path.StartsWith("/licenses", StringComparison.OrdinalIgnoreCase))
             {
-                var licenses = LicenseList(Program.licenseCache.Values, Program.LicenseFileErrors, Program.NamedAssignments,
-                    Program.LocalFiles, Program.localFloatingServer ? Program.FloatingLeases : null);
+                IEnumerable<LAResult> entries = Program.licenseCache.Values;
+                if (Program.NamedAssignments != null)
+                    entries = entries.Concat(Program.NamedAssignments.OnlineLicenses);
+
+                var licenses = LicenseList(entries, Program.LicenseFileErrors, Program.NamedAssignments,
+                    Program.LocalFiles, Program.localFloatingServer ? Program.FloatingLeases : null,
+                    showOnlineLeases: Program.OnlineTrust != null);
                 var change = context.Request.QueryString["change"];
                 if (Program.NamedAssignments != null && (change == "assigned" || change == "released"))
                 {
@@ -92,7 +97,10 @@ namespace LicenseServer
                     licenses.AddFirst(new XElement("p", new XAttribute("role", "status"),
                         change == "imported" ? "License file imported." : "Uploaded license removed."));
                 licenses.AddFirst(new XElement("div", new XAttribute("class", "license-toolbar"),
-                    new XElement("p", new XAttribute("class", "license-list-description"), "Licenses currently loaded on this server."),
+                    new XElement("p", new XAttribute("class", "license-list-description"),
+                        Program.OnlineTrust != null && Program.localFloatingServer
+                            ? "Loaded licenses and licenses with active local floating leases."
+                            : "Licenses currently loaded on this server."),
                     string.IsNullOrWhiteSpace(AdminPassword) ? null : new XElement("div", new XAttribute("class", "license-toolbar-actions"),
                         Program.LocalFiles?.CanImport == true ? ImportLicenseControl() : null,
                         ExportControl(featureEvents: false), ExportControl(featureEvents: true))));
@@ -105,7 +113,9 @@ namespace LicenseServer
             }
             else
             {
-                var floating = Program.localFloatingServer ? Program.FloatingLeases.ActiveByExpiry(Program.licenseCache.Keys) : null;
+                var floating = Program.localFloatingServer
+                    ? Program.FloatingLeases.ActiveByExpiry(Program.OnlineTrust == null ? Program.licenseCache.Keys : null)
+                    : null;
                 WritePage(response, "/", "Overview", Overview(configurationSource, signedExpiry, Program.LicenseFileErrors.Count,
                     Program.NamedAssignments, floating, logRetentionDays));
             }

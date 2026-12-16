@@ -23,7 +23,8 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/payload" "$work/release"
 
 docker buildx build --platform linux/amd64 --pull --load --tag "$image" \
-    --build-arg "LICENSE_SERVER_RELEASE_VERSION=${image##*:}" "$repo"
+    --build-arg "LICENSE_SERVER_RELEASE_VERSION=${image##*:}" \
+    "$repo"
 docker image save --output "$work/payload/image.tar" "$image"
 SYFT_CHECK_FOR_APP_UPDATE=false syft scan "docker-archive:$work/payload/image.tar" \
     -o "spdx-json=$work/payload/sbom.spdx.json"
