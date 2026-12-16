@@ -4,15 +4,13 @@
 
 **Problem**
 
-How can your application check its license on a computer that can't connect to the internet?
+Many companies have strict security policies that prevent certain computers from accessing the internet directly. This makes it difficult to keep license information up to date.
 
 **Solution**
 
-You can set up a license server on your customer's network. Each computer running your application then contacts the local server to check its license.
+A license server can be installed on the company's internal network. Applications on the network communicate with the license server, which in turn communicates with Devolens.
 
-In **Online** mode, the license server contacts Devolens. Only the server needs internet access.
-
-In **Offline** mode, the server checks licenses using activation files. You download these files from the Devolens dashboard and copy them to the license server.
+Alternatively, the license server can operate entirely offline using activation files downloaded from the Devolens dashboard and copied to the server.
 
 ![Client machines connecting to Devolens through a local License Server](example.png)
 
