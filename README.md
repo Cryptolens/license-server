@@ -2,7 +2,17 @@
 
 ## Idea
 
-License Server lets applications on a private network verify licenses through one local server. In **Online** mode the server can contact Devolens. In **Offline** mode it uses activation files that you transfer to the site.
+**Problem**
+
+How can your application check its license on a computer that can't connect to the internet?
+
+**Solution**
+
+You can set up a license server on your customer's network. Each computer running your application then contacts the local server to check its license.
+
+In **Online** mode, the license server contacts Devolens. Only the server needs internet access.
+
+In **Offline** mode, the server checks licenses using activation files. You download these files from the Devolens dashboard and copy them to the license server.
 
 ![Client machines connecting to Devolens through a local License Server](example.png)
 
