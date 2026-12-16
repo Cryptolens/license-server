@@ -1,6 +1,10 @@
 {
   "releases": [
     {
+      "version": "2.14.0-rc.3.2026-12-16",
+      "description": "Adds ML-DSA-44 license verification and local signing to the .NET 10 License Server. Supports mixed RSA and ML-DSA deployments and ML-DSA-only online and offline configurations. Official builds include the Devolens configuration issuer public key."
+    },
+    {
       "version": "2.14.0-rc.2.2026-12-10",
       "description": "Adds stable feature event IDs and seat cooldown counts to offline reports. Large reports can be exported as a ZIP of BSON files, with clear messages for empty logs and oversized records."
     },

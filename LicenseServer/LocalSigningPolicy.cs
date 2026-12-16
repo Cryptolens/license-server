@@ -1,6 +1,6 @@
 using System;
 #if NET10_0_OR_GREATER
-// The .NET 10 ML-DSA API is experimental. Restrict its use to the opt-in pilot.
+// The .NET 10 ML-DSA API is experimental.
 #pragma warning disable SYSLIB5006
 using System.Security.Cryptography;
 using System.Text;
@@ -60,7 +60,7 @@ namespace LicenseServer
             using (var key = MLDsa.ImportFromPem(privateKeyPem))
             {
                 if (key.Algorithm != MLDsaAlgorithm.MLDsa44)
-                    throw new InvalidOperationException("The pilot requires an ML-DSA-44 key.");
+                    throw new InvalidOperationException("Local signing requires an ML-DSA-44 key.");
 
                 var testMessage = Encoding.UTF8.GetBytes("Devolens License Server startup");
                 if (!key.VerifyData(testMessage, key.SignData(testMessage)))
