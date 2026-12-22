@@ -1,16 +1,10 @@
-# License Server
+# Devolens License Server for On-Premises and Air-Gapped Networks
 
-## Idea
+[Devolens](https://devolens.com/) (formerly Cryptolens) lets your customers manage software licenses on their own network. Your application connects to a local License Server, so individual workstations do not need internet access.
 
-**Problem**
+If the server can connect to Devolens, it can forward activation requests and [cache licenses](#enable-caching-of-licenses). For an [air-gapped network](#customers-who-are-permanently-offline), you can download signed activation files from the Devolens dashboard and transfer them to the server.
 
-Many companies have strict security policies that prevent certain computers from accessing the internet directly. This makes it difficult to keep license information up to date.
-
-**Solution**
-
-A license server can be installed on the company's internal network. Applications on the network communicate with the license server, which in turn communicates with Devolens.
-
-Alternatively, the license server can operate entirely offline using activation files downloaded from the Devolens dashboard and copied to the server.
+For example, a customer may have ten engineering workstations and three licenses to share. With [local floating licenses](#floating-licenses-offline) enabled, the server can limit use to three workstations at a time. Each application renews its seat while in use. When a seat is released or its lease expires, another workstation can use it.
 
 ![Client machines connecting to Devolens through a local License Server](example.png)
 
