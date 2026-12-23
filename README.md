@@ -2,13 +2,21 @@
 
 [Devolens](https://devolens.com/) (formerly Cryptolens) lets your customers manage software licenses on their own network. Your application connects to a local License Server, so individual workstations do not need internet access.
 
-If the server can connect to Devolens, it can forward activation requests and [cache licenses](#enable-caching-of-licenses). For an [air-gapped network](#customers-who-are-permanently-offline), you can download signed activation files from the Devolens dashboard and transfer them to the server.
+**Online.** The server can forward activation requests to Devolens and [cache signed responses](#enable-caching-of-licenses) for temporary outages.
 
-For example, a customer may have ten engineering workstations and three licenses to share. With [local floating licenses](#floating-licenses-offline) enabled, the server can limit use to three workstations at a time. Each application renews its seat while in use. When a seat is released or its lease expires, another workstation can use it.
+**Offline.** For an [air-gapped network](#customers-who-are-permanently-offline), transfer signed activation files to the server. It can manage licenses locally without connecting to Devolens.
+
+## Supported licensing models
+
+- Share [floating seats](#floating-licenses-offline) across a team or [assign licenses to users and devices](#named-users-and-node-locked-devices-offline).
+- Use [local counters](#usage-based-licensing-offline) for prepaid credits and [reset allowances](#resetting-a-license-counter) on a schedule.
+- [Record feature usage](#recording-feature-events-offline) on the customer’s network and export the events for analysis.
 
 ![Client machines connecting to Devolens through a local License Server](example.png)
 
 License Server requires a [separate subscription](https://devolens.com/capability-guides/devolens-license-server).
+
+[Getting started](#getting-started) | [Docker](#docker) | [Pre-built binaries](#using-the-pre-built-license-server) | [Connect a client](#connect-to-the-server) | [Common use cases](#common-use-cases)
 
 ## Getting started
 
@@ -17,6 +25,7 @@ For **v2.14 RC3**, start with the [License Server page](https://app.cryptolens.i
 1. Choose **Online** or **Offline**. Keep **RSA** for existing RSA clients, choose **RSA and ML-DSA** for both client types, or choose **ML-DSA only** for post-quantum signatures. See [ML-DSA setup](#ml-dsa-license-responses) for the license file and public key to use.
 2. Select **Generate Configuration**, then **Download configuration**. Save `license-server-config.txt` where only the server and its administrators can read it. The file can contain private signing keys. Keep it out of source control.
 3. Start the server with [Docker](#docker) or the [pre-built binaries](#using-the-pre-built-license-server). Open `http://localhost:8080` on the host if you kept the default port.
+4. [Connect a client](#connect-to-the-server) using the server address as seen from the workstation. For an offline site, [import a signed license](#import-and-remove-license-files) before testing activation.
 
 ### Docker
 
@@ -36,7 +45,8 @@ To distribute the server to an air-gapped site, build and sign the offline bundl
 When generating an **RSA** or **RSA and ML-DSA** configuration, the dashboard may show **Import Existing RSA Response Key**. Paste the public RSA XML from a client that already verifies this License Server's responses. Leave **Generate New RSA Public Key** off and select **Generate Configuration** again. If the keys match, the dashboard keeps the existing response key so clients can continue verifying responses with the same public key. If verification fails or you cannot find the client key, keep using the current configuration and contact Devolens support.
 
 ### Using the pre-built license server
-Download the [release package](https://github.com/Cryptolens/license-server/releases) for your operating system and CPU. For ML-DSA, choose the .NET 10 package and check [native provider support](#ml-dsa-license-responses). Extract the entire archive and pass the path to the downloaded file.
+
+Download the [release package](https://github.com/Cryptolens/license-server/releases) for your operating system and CPU. For ML-DSA, choose the .NET 10 package and check [native provider support](#ml-dsa-license-responses). Extract the entire archive and pass the path to `license-server-config.txt`.
 
 On Windows, run from an elevated PowerShell.
 
@@ -89,6 +99,7 @@ bash scripts/package-binaries.sh 2.14.0-rc.3.2026-12-16
 ```
 
 ### Building the server yourself
+
 You can build the server once and supply a different signed configuration at each site.
 
 #### Install .NET
@@ -96,11 +107,12 @@ You can build the server once and supply a different signed configuration at eac
 Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) for your operating system and CPU architecture to build and run the current checkout.
 
 #### Configuring the server
+
 Download the signed configuration from the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer). Keep the file outside the source tree and pass its path when you start the server.
 
 #### Building and running the server
 
-From the repository root, build the .NET 10 target, then launch the DLL from the output directory:
+From the repository root, build the .NET 10 target and launch the DLL from the output directory.
 
 ```sh
 dotnet build LicenseServer/LicenseServerCore.csproj --configuration Release -p:TargetFrameworks=net10.0 -p:GeneratePackageOnBuild=false
@@ -113,63 +125,74 @@ dotnet LicenseServer.dll -config-file /path/to/license-server-config.txt
 Set **Port** on the dashboard before generating the configuration. The default is `8080`. Start the [pre-built server](#using-the-pre-built-license-server) or [your own build](#building-and-running-the-server) with the signed configuration. Allow client machines on your network to reach the configured port.
 
 ### Running as a Windows service
-If you would like to run the license server as a service on Windows, you can accomplish that as described [here](#running-the-license-server-as-a-service).
+
+Follow the [Windows service instructions](#running-the-license-server-as-a-service) to register the server and check its status.
 
 ### Running on Linux and Mac
-On Linux or macOS, use the [self-contained package](#packaging-self-contained-builds) to run directly without a system .NET install. For a framework-dependent build on Linux or macOS, install the runtime that matches the build target and launch it as follows:
+
+The [self-contained packages](#packaging-self-contained-builds) include the .NET runtime. For a framework-dependent build on Linux or macOS, install the matching runtime and launch the DLL with your signed configuration.
 
 ```
 dotnet LicenseServer.dll -config-file /path/to/license-server-config.txt
 ```
 
-Running the license server on Linux does not require sudo with the default port.
+On Linux, the default port `8080` does not require `sudo`.
 
 ## Allowing ports (Windows only)
 
-In order to allow other computers in the network to access the license server, you need to open up the desired port in the firewall. 
-If you use the default firewall, it can be opened as follows:
+If Windows Firewall blocks connections from client computers, allow inbound TCP traffic on the port in your signed configuration. The default is `8080`.
 
-1. Run `wf.msc`
-2. Right click on **Inbound Rules** and then click on **Add Rule**
-3. Ryle type should be **Port**
-4. **Specific local ports** should be checked, and the textbox at the right of it should be set to 5000 (or any other port of your choosing).
-5. Click next through the entire wizzard and that should be it.
+1. Open `wf.msc` on the server and choose **Inbound Rules** → **New Rule**.
+2. Select **Port**, then **TCP** and **Specific local ports**. Enter the configured port.
+3. Choose **Allow the connection** and select the network profiles used by your clients.
+4. Name the rule and finish the wizard. In the rule’s **Scope** settings, restrict remote addresses to the client networks that need access.
 
 ## Connect to the server
 
-Depending on which of our client SDKs you use, there will be a different way to provide the URL of the license server. For example, if you use the [.NET SDK](https://github.com/Cryptolens/cryptolens-dotnet), every API method (such as Key.Activate) will have an extra parameter `LicenseServerUrl`, which can be used to provide the URL of the license server.
+Set the server URL in the client SDK. Use a host name or IP address that the workstation can reach. `localhost` works only when the application and server run on the same machine.
+
+In the [.NET SDK](https://github.com/Cryptolens/cryptolens-dotnet), pass the URL to `Key.Activate` as `LicenseServerUrl`. See the [floating license example](#floating-licenses-offline) below. For locally signed responses, use the server’s response public key. For responses signed by Devolens, use your publisher public key.
+
+## Common use cases
+
+- **Shared workstations.** A customer installs your application on ten workstations and buys three floating seats. Each running copy renews its seat. A fourth workstation can start licensed work when another copy releases a seat or its lease expires.
+- **Daily build limits.** Give a team [five CI runs per day](#resetting-a-license-counter). Deduct a credit before each run and [record a completion event](#recording-feature-events-offline) when it finishes.
+- **Dedicated devices.** [Assign a license](#named-users-and-node-locked-devices-offline) to a workstation that needs a permanent seat.
 
 ## Additional features
 
-There are two versions of the license server, `v1.*` and `v2.*`. If you only need the request forwarding feature, `v.1.*` version will suffice. If you want to use the extra features listed below, you can use `v2.*` version instead.
+> Version 1.x forwards requests. The following sections describe version 2.x. For new installations, use the [signed configuration](#getting-started) from the dashboard. The positional command-line examples below are for older deployments.
 
 ### Enable caching of licenses
-Since v2.0 there is a way to cache responses to `Key.Activate`, which helps to reduce the number of requests sent to Cryptolens. This is useful especially if your clients would have temporary internet connectivity issues. To enable license caching, you need to specify how long the license server should store each license. Note: if your application uses the `signatureExpirationInterval` parameter in `HasValidSignature`, the lifetime of the cache on the license server needs to be either equal to `signatureExpirationInterval` or less. Otherwise, your client application will throw an error.
 
-As an example, to launch the server that caches licenses for 10 days, it can be started as follows:
+Set **Cache Length** to the number of days the server should keep `Key.Activate` responses. If a client sets `signatureExpirationInterval` in `HasValidSignature`, keep the cache lifetime at or below that interval. Otherwise the client can reject a cached signature as too old.
+
+For a ten-day cache on an older server, use the following command.
 
 ```
 C:\> LicenseServer.exe 8080 10
 ```
 
-For newer versions of the license server, you can use [this configuration](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False&CacheLength=10&Port=8080) instead.
+For current versions, start with the [ten-day cache configuration](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=False&LocalFloatingServer=False&CacheLength=10&Port=8080) and download the signed file.
 
 #### Customers who are permanently offline
-The default behaviour of the server is to *always* attempt to get the latest copy of the license. However, if you know that the license server will not have access to the internet, it is better to enable the *offline mode* so that the license server always reads from cache.
 
-To enable offline mode, you can launch the server as follows (or use [this configuration string](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=True&LocalFloatingServer=False&CacheLength=10&Port=8080)):
+Choose **Offline** when the server cannot reach Devolens. Transfer the signed configuration and activation files to the site. [Import the files](#import-and-remove-license-files) or put them in the configured activation folder before starting the server. For ML-DSA-only deployments, follow the [offline package instructions](#issuing-and-running-offline-ml-dsa-packages).
+
+For older deployments, use the [offline configuration](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=True&LocalFloatingServer=False&CacheLength=10&Port=8080) or start the server with `work-offline`.
 
 ```
 C:\> LicenseServer.exe 8080 10 work-offline
 ```
 
-In this case, it is a good idea to provide the license files (aka. activation files) that you want to load into the server. You only need to do it once or when the cache needs to be updated. If the license file (with a `.skm` extension) is in the *Downloads* folder, it can be loaded as follows (or use [this configuration string](https://app.cryptolens.io/extensions/LicenseServer?OfflineMode=True&LocalFloatingServer=False&CacheLength=10&Port=8080&ActivationFileFolder=C:\Users\User%20Name\Downloads)):
+To load `.skm` files from the Downloads folder on startup, pass the folder path as the next argument.
 
 ```
 C:\> LicenseServer.exe 8080 10 work-offline "C:\Users\User Name\Downloads"
 ```
 
-If you want to load a specific list of files and folders, they can be separated by a semi-colon ';'.
+Separate multiple paths with a semicolon.
+
 ```
 C:\> LicenseServer.exe 8080 10 work-offline "C:\Users\User Name\Downloads";"C:\temp\file.skm"
 ```
@@ -178,14 +201,14 @@ C:\> LicenseServer.exe 8080 10 work-offline "C:\Users\User Name\Downloads";"C:\t
 
 On the local **Licenses** page, expand a license to see its active floating leases, with the user or device ID, optional friendly name and expiry. The server stores identified leases in `license-service.sqlite`, including leases on unlimited licenses. To display a person's name, the application can send it as `FriendlyName` when activating. Released and expired leases leave the active list.
 
-If you want to use [floating licensing](https://help.cryptolens.io/licensing-models/floating) in offline mode (for example, to restrict the maximum number of containers a user can start), it can be done as follows:
+To set up [floating licenses](https://help.cryptolens.io/licensing-models/floating) offline with RSA, follow these steps.
 
 1. On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose **Offline** and **RSA**. Turn on **Enable Local Floating License Server**, set a positive **Cache Length** and select **Generate Configuration**.
 2. Select **Download configuration**. Copy the **RSA Public Key** from this page into clients that verify local responses.
 3. On the [product page](https://app.cryptolens.io/Product), download an RSA activation file for the license. Place the `.skm` file in the server's configured activation folder.
 4. Start the server with [the signed configuration file](#using-the-pre-built-license-server).
 
-> **Note (for .NET users)** For the time being, `Key.Activate` needs to be called the same way as the in the Unity example: https://help.cryptolens.io/getting-started/unity
+In .NET, request a seat with `Key.Activate` and verify the response with `LicenseKey.FromResponse`. Replace the sample address, key, machine code and product ID. The interval below is 150 seconds. Renew the lease before it expires. See the [Unity integration guide](https://help.cryptolens.io/getting-started/unity) for the same calling pattern.
 
 ```cs
 // call to activate
@@ -194,7 +217,8 @@ var result = Key.Activate(token: auth, productId: 3349, key: "GEBNC-WZZJD-VJIHG-
 // obtaining the license key (and verifying the signature automatically).
 var license = LicenseKey.FromResponse("RSAPubKey", result);
 ```
-> **Note** If the local license server is enabled, floating license status will not be synchronized with Cryptolens, even if online mode is enabled. Moreover, GetKey request will return the information stored on the local license server and sign it using the local license server's private key. This means that if you have enabled floating licensing offline, you need to use public key that was shown on the [configuration page](https://app.cryptolens.io/extensions/LicenseServer) for both `Activate` and `GetKey` requests.
+
+> The local server manages these seats even when it can reach Devolens. Floating seat assignments stay on the local server. Verify both `Activate` and `GetKey` responses with the **RSA Public Key** from the [configuration page](https://app.cryptolens.io/extensions/LicenseServer).
 
 Loading a signed `.skm` file makes the license available. **Active Floating Leases** stays empty until a client requests a lease. Use a test license with a free seat to try the following steps.
 
@@ -202,7 +226,7 @@ Loading a signed `.skm` file makes the license available. **Active Floating Leas
 2. From the repository root, run `bash test-requests/seats.sh floating` and enter the product ID and key from **Licenses**. The script uses Bash, curl and Python 3 and defaults to `http://localhost:8080`. Set `LICENSE_SERVER_URL` to the server's base URL if you use another host or port. [Seat test examples](test-requests/README.md)
 3. Refresh **Licenses** on that same server and expand the key. Under **Active Floating Leases**, **Alex (floating demo)** should have a 15-minute lease. Select **Release Floating Seat** beside Alex and confirm with the administrator password. The row disappears and the seat becomes available immediately. The same device can request another lease. This action works for both regular and overdraft seats.
 
-Applications can also release a lease with `Deactivate` and `Floating=true`:
+An application can release its seat by calling `Deactivate` with `Floating=true`.
 
 ```cs
 var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "key", MachineCode = "machine", LicenseServerUrl = "http://192.168.0.2:8080", Floating = true });
@@ -210,7 +234,7 @@ var result = Key.Deactivate("", new DeactivateModel { ProductId = 3349, Key = "k
 
 The server stores limited floating seats in the `floating_leases` table of `license-service.sqlite` under the configured cache folder, or its working directory by default. Restarts preserve the existing expiry. The server needs write access to that folder. When upgrading from an in-memory version, allow its outstanding leases to expire before issuing new seats.
 
-To obtain the list of all activated floating machines, you can use the GetKey call:
+Call `GetKey` to list the devices with active floating leases.
 
 ```cs
 var result = Key.GetKey(token: "", productId: 3349, key: "", LicenseServerUrl: "http://192.168.0.2:8080");
@@ -247,6 +271,8 @@ For extra floating seats, send `MaxOverdraft` with each floating `Activate`, inc
 
 ##### Usage-based licensing offline
 
+Use a license counter when the whole team shares a balance. Use a machine counter when each assigned device has its own allowance.
+
 Enable offline mode, configure the publisher public key and a positive cache length, and load a current signed license. Applications can use the following Data API methods on the local server.
 
 | Operation | Shared license counter | Counter on an assigned machine |
@@ -271,7 +297,7 @@ For five CI runs per day, create the following two data objects on the **same li
 
 Download a fresh signed activation file for that key. Import it on **Licenses**, or replace the copy in the activation folder and restart the server. The offline server reads the reset rules included in the signed file. To disable resets for this key, set the rule's string value to `[]` and load a newly signed file.
 
-For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. On a fresh five-run allowance, five calls succeed and the sixth is denied. With `Freq=1`, the first counter read or change after midnight UTC restores the allowance once, including after downtime.
+For each run, call `DecrementIntValueToKey` with `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. Start the run only if the debit succeeds. On a fresh five-run allowance, five calls succeed and the sixth is denied. With `Freq=1`, the first counter read or change after midnight UTC restores the allowance once, including after downtime.
 
 `Freq` accepts values from 1 through 366. A reset is due on UTC days of the year divisible by that number. For example, `Freq=30` selects days 30, 60, 90 and so on. The server has no calendar-month schedule for resetting on the first of every month. The schedule applies to matching license-key counters. Machine counters keep their own balances.
 
@@ -279,9 +305,13 @@ Importing a newer signed file updates the allowance for the current period by th
 
 ##### Recording feature events offline
 
+To measure which features customers use, have the application report each event explicitly. Recording an event does not deduct a credit. The [license activity export](#exporting-activity) covers requests and seat changes separately.
+
 On the License Server configuration page, choose **Offline**, enable **Allow Offline Feature Events**, generate the signed Configuration Data, and restart the server with it. Applications can then post to `/api/ai/RegisterEvent` or `/api/ai/RegisterEvents` without a loaded license. Supply `ProductId` if you include a license key. Online servers forward these requests to Devolens.
 
-For example, `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` records one build. To download the application events stored in SQLite, open **Licenses**, select **Export Feature Events**, and enter the administrator password. Previously collected events remain available after collection is disabled until the retention limit removes them.
+After a build finishes, the application can send `curl -d "FeatureName=Build&EventName=Finished" http://localhost:8080/api/ai/RegisterEvent` from the server host. Use the server’s network address when reporting from another machine.
+
+To download events from SQLite, open **Licenses**, select **Export Feature Events** and enter the administrator password. If you disable collection, existing events remain available until the [retention period](#retaining-local-logs) ends.
 
 ##### Exporting activity
 
@@ -304,9 +334,9 @@ Set **Log Retention** in the signed Configuration Data and restart the License S
 
 ### Loading settings from a config file
 
-For a new deployment, use the [signed configuration file](#using-the-pre-built-license-server) from the dashboard. The legacy `config.json` below has a different format.
+> For a new deployment, use the [signed configuration file](#using-the-pre-built-license-server) from the dashboard. The legacy `config.json` below has a different format.
 
-To make it easier to deploy the license server on customer site, you can add all settings into `config.json` in the same folder as the server. The structure of the configuration file is shown below:
+For older deployments that use `config.json`, put the file in the server directory. The following example sets the port, cache length and activation files.
 
 ```json
 {
@@ -317,10 +347,11 @@ To make it easier to deploy the license server on customer site, you can add all
 }
 ```
 
-The `ActivationFiles` can either reference a specific file or a folder. If it references a folder, all files with the `.skm` extension will be loaded.
+`ActivationFiles` accepts a file or a directory. For a directory, the server loads all files with the `.skm` extension.
 
 
 ### Running the license server as a service
+
 Use absolute paths for the server, its signed configuration and the activation folder. Give the service account read access to the configuration file. In an elevated PowerShell, register and start the service.
 
 ```powershell
@@ -330,9 +361,7 @@ sc.exe start license-server
 
 Check the service status with `sc.exe queryex license-server`. Use `sc.exe stop license-server` to stop it and `sc.exe delete license-server` to remove it.
 
-> To obtain information about server status, e.g. the IP it is listening or if any errors have occurred, you can use the Windows Event log.
-
-If you need any help, please let us know at support@cryptolens.io.
+Check the Windows Event Log for the listening address and startup errors. For help, contact [support@cryptolens.io](mailto:support@cryptolens.io).
 
 ### Alternative ways to configure the server
 
@@ -352,7 +381,7 @@ For legacy configurations that allow individual overrides, set **Path To Config 
 | `cryptolens_cachefolder` | Path to the cache folder. If you plan to run the server as a service, please set this to absolute path. |
 | `cryptolens_configurationstring` | Signed **Configuration Data** from the dashboard. |
 
-> **Note**: when running the license server as a service, all paths to files and folders need to be **absolute**.
+> Windows services require absolute paths for all files and folders.
 
 #### Providing the configuration string as command line argument
 
