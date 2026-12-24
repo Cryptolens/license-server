@@ -1,4 +1,8 @@
+<a name="license-server"></a>
+
 # Devolens License Server for On-Premises and Air-Gapped Networks
+
+<a name="idea"></a>
 
 Your app can check licenses on your customer's network even when the computers running it have no internet access. If one machine can reach [Devolens](https://devolens.com/) (formerly Cryptolens), it can forward requests for everyone. If the whole network is offline, the server can check licenses from files you bring to the site.
 
