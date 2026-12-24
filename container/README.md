@@ -23,33 +23,44 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 ## 2. Set the configuration
 
-On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), select **Generate Configuration** and **Download configuration**. Create `site/licenses/` beside `compose.yaml` and save the downloaded file as `site/license-server-config.txt`. The file can contain private signing keys. Limit access to the server and its administrators and check the [file permissions](#site-settings-and-updates). For offline use, put activation files in `site/licenses/`.
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose your setup and signing mode. Keep the server port at `8080` for the supplied Compose file. Select **Generate Configuration**.
 
-Alternatively, set the deployment secret `cryptolens_configurationstring` to **Configuration Data**. Compose uses the file only when this variable is empty or unset.
+Create `site/licenses/` beside `compose.yaml`. For offline use, put the signed activation files there. Choose **one** configuration source for the server.
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. The data volume stores uploads and assignments. Manage files placed in `site/licenses/` from that folder.
+- **Environment variable.** Select **Copy configuration string** and set `cryptolens_configurationstring` in the Compose environment to that value. You can use a deployment secret or the terminal commands below.
+- **File.** Expand **Configuration file and installation instructions**, select **Download configuration file** and save it as `site/license-server-config.txt`. Leave `cryptolens_configurationstring` empty or unset so Compose uses the file. Check [file permissions](#site-settings-and-updates).
 
-For offline seat tests, choose **Offline** and set a positive **Cache Length** in the signed configuration. Select **Enable Local Floating License Server** to issue and release floating leases. Select **Allow Local Node-Locked Activations** if you also want to assign named users or devices. Each mode can be tested independently.
+Both contain the same signed configuration. It may include private signing keys. Limit access to server administrators and keep the configuration out of source control.
 
 <details>
-<summary>Paste the configuration in a terminal</summary>
+<summary>Set the environment variable in a terminal</summary>
 
-**Windows PowerShell** prompts for the value with the input hidden.
+**Windows PowerShell** — Run the block, choose **Copy configuration string** in the dashboard when prompted and press Enter in PowerShell.
 
 ```powershell
-$secret = Read-Host 'Paste Configuration Data' -AsSecureString
-$env:cryptolens_configurationstring = [System.Net.NetworkCredential]::new('', $secret).Password
+& {
+    Read-Host 'Copy the configuration string, then press Enter'
+    $value = Get-Clipboard -Raw
+    if ([string]::IsNullOrWhiteSpace($value)) { throw 'Copy the configuration string first.' }
+    $env:cryptolens_configurationstring = $value.Trim()
+}
 ```
 
-**macOS Terminal or Linux Bash** also accepts a hidden paste. Run the following, paste the value when prompted, and press Enter.
+**Linux or macOS** — Run this command in Bash. At the prompt, paste the configuration string and press Enter. The input stays hidden.
 
-```sh
-printf 'Paste Configuration Data: ' && IFS= read -rs cryptolens_configurationstring && echo && export cryptolens_configurationstring
+```bash
+IFS= read -rs -n 131072 -p 'Paste the configuration string, then press Enter: ' cryptolens_configurationstring &&
+    echo && [[ -n "$cryptolens_configurationstring" ]] &&
+    export cryptolens_configurationstring
 ```
 
-The variable belongs to this terminal session. Use a deployment secret for subsequent container recreations.
+Start Compose from this same terminal. Use a deployment secret for subsequent container recreations.
 
 </details>
+
+To manage uploads and assignments on **Licenses**, set `LICENSE_SERVER_ADMIN_PASSWORD` in the same environment before starting Compose. Imports require a current signed configuration, a publisher key and a positive file lifetime. The data volume stores uploaded licenses and assignments. Manage files placed in `site/licenses/` from that folder.
+
+For offline seat tests, choose **Offline floating licenses** or **Offline named users or devices** and keep **Maximum license file age (days)** positive. To use both seat types, choose **Advanced configuration**, then **Offline**, and enable both options.
 
 ## 3. Start the server
 
@@ -108,7 +119,7 @@ cd license-server
 
 - **Configuration file.** With the deployment variable unset or empty, Compose reads `site/license-server-config.txt`. Keep the file private and readable by container user ID `1654`. On Linux, `chmod 600 site/license-server-config.txt`, `setfacl -m u:1654:x site` and `setfacl -m u:1654:r site/license-server-config.txt` grant that access. For restricted license files, run `setfacl -R -m u:1654:rX site/licenses`.
 - **Renewal and ports.** After updating a deployment secret, run `docker compose up -d`. After replacing a signed file, run `docker compose up -d --force-recreate`. An invalid or expired signed value stops the server. To change the host port, set `LICENSE_SERVER_PORT` before starting.
-- **Offline floating licenses.** Choose **Offline**, turn on **Enable Local Floating License Server**, and set a positive **Cache Length**. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
+- **Offline floating licenses.** Choose **Offline floating licenses** and keep the default activation folder. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
 - **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, assigned seats, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
 - **First upgrade from in-memory floating seats.** Stop the old server and allow its outstanding floating leases to expire before issuing seats from the upgraded server. The old server has no persisted leases to import.
 
