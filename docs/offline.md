@@ -4,7 +4,7 @@
 
 ## Prepare the site
 
-On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose **Offline floating licenses** for shared seats or **Offline named users or devices** for assigned seats. Use **Advanced configuration** to enable both. For an RSA installation that only checks devices already activated on the license, choose **Offline** there and leave both seat options off.
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose **Offline floating licenses** to limit how many people can use the app at once. Choose **Offline named users or node-locked devices** to decide who can use it. Use **Advanced configuration** to enable both. For an RSA installation that only checks previously activated devices, select **Offline** there and leave both options under **Local licensing** off.
 
 Under **Advanced settings**, set **Maximum license file age (days)** to at least one day. The server measures age from the signature date. A later import does not restart this period. Plan to replace each file before it reaches that age or the license expires. **Configuration expiry (days)** controls when you must renew the server configuration separately.
 
@@ -86,7 +86,7 @@ The server stores limited floating seats in the `floating_leases` table of `lice
 
 The **Licenses** page shows each license's named-user assignments separately from its floating leases. An administrator can enter a friendly name when assigning a user or device. The ID and friendly name are stored together in SQLite. On **Overview**, **Active Floating Leases** shows the next five leases to expire, and **Recent Named-User Activations** shows the five most recently active assignments. Select a license key to open its full list.
 
-Select **Offline named users or devices** or enable **Allow Local Node-Locked Activations** in **Advanced configuration**. Under **Advanced settings**, use **Local Seat Reassignment (Days)** to set a cooldown. Leave the reassignment cooldown blank or enter `0` to reuse a seat immediately after removal. Enter a positive number to hold the seat for that many days.
+Select **Offline named users or node-locked devices** or enable **Allow Local Node-Locked Activations** in **Advanced configuration**. Under **Advanced settings**, set **Reassignment delay (days)** to the number of days to wait after removing a user or device. Leave it blank or enter `0` to reassign the license immediately.
 
 1. Put the publisher-signed license file in the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
 2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.

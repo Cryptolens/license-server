@@ -102,13 +102,16 @@ namespace LicenseServer
             {
                 var json = Verify(envelope, format, rootPem);
                 var config = Parse(json).ToObject<LicenseServerConfiguration>();
-                if (config.OfflineMode || config.CacheLength <= 0 ||
+                if (config.OfflineMode || config.CacheLength < 0 ||
                     config.Port < 1 || config.Port > 65535 || config.ValidUntil <= DateTimeOffset.UtcNow ||
                     config.LogRetentionDays < 0 || config.ReassignmentCooldownDays < 0 ||
                     !string.IsNullOrEmpty(config.PathToConfigFile))
                 {
-                    throw new InvalidDataException("Online ML-DSA configuration requires online mode, a positive cache length, a valid port and a future expiry. External settings are disabled.");
+                    throw new InvalidDataException("Online ML-DSA configuration requires online mode, a nonnegative cache length, a valid port and a future expiry. External settings are disabled.");
                 }
+
+                if (config.CacheLength == 0 && (config.LocalFloatingServer || config.AllowLocalNodeLockedActivations))
+                    throw new InvalidDataException("Local licensing requires a cache length of at least one day.");
 
                 ValidatePublicKey(config.OnlineMlDsaPublisherKey);
                 if (mlDsaOnlyOnline)

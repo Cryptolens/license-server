@@ -4,9 +4,11 @@
 
 ## Requirements
 
-Use the .NET 10 build of License Server 2.14 RC3 for ML-DSA-44. The [Linux container](../container/README.md) includes an ML-DSA-capable OpenSSL provider and the Devolens configuration issuer public key. For native installations, check [.NET provider support](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-dsa). Linux needs OpenSSL 3.5 or later with ML-DSA enabled. Windows uses CNG and needs an OS build with ML-DSA support. Use the Linux container on macOS.
+Use the .NET 10 build of License Server 2.14 RC4 for ML-DSA-44. The [Linux container](../container/README.md) includes an ML-DSA-capable OpenSSL provider and the Devolens configuration issuer public key. For native installations, check [.NET provider support](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-dsa). Linux needs OpenSSL 3.5 or later with ML-DSA enabled. Windows uses CNG and needs an OS build with ML-DSA support. Use the Linux container on macOS.
 
-On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose **RSA and ML-DSA** for both client types or **ML-DSA only** to require ML-DSA for `Activate` and `GetKey`. RC3 requires a positive **Cache length (days)** online or **Maximum license file age (days)** offline. Both settings are under **Advanced settings**.
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose **RSA and ML-DSA** for both client types or **ML-DSA only** to require ML-DSA for `Activate` and `GetKey`.
+
+Under **Advanced settings**, set **Cache length (days)** to `0` if you want the online reverse proxy to contact Devolens for every check and stop when it can't connect. Use at least one day when the server manages licenses locally. Offline, **Maximum license file age (days)** must also be at least one day.
 
 Select **Generate Configuration** and [start the server](../README.md#start-the-server) with the signed configuration string or file. The official build verifies ML-DSA-signed configurations with its built-in issuer public key. Give the configuration only to server administrators.
 
@@ -21,11 +23,17 @@ Leave **Generate New ML-DSA Response Key** off to keep an existing key. Existing
 
 ## Refreshing hosted ML-DSA licenses
 
-**Online reverse proxy.** The server verifies the publisher signature and license identity and returns the original hosted response. Each check needs an internet connection. A positive cache length does not enable offline fallback for forwarded ML-DSA responses.
+**Online reverse proxy.** In RC4 the proxy checks with Devolens first, just as it does for RSA. If the connection fails or Devolens returns HTTP 502, 503 or 504, the proxy can return the original signed response to the same `GetKey` request or an `Activate` request for the same device. New activations and floating license renewals still need a connection.
 
-**Online with local seats.** In **Advanced configuration**, choose **Online** and enable floating licenses, named assignments or both. For mixed clients, enable **Sign local responses with ML-DSA**. For ML-DSA only, local seats already use ML-DSA.
+The proxy keeps the latest response for each access token and license in `license-service.sqlite`. It stores `GetKey` separately from each device's `Activate` response. The URL and form data must match the original request. Before reusing a response, the proxy checks the publisher signature, product, key, license expiry, configuration expiry and age of the signature again.
 
-Before granting a local seat, the server refreshes the publisher snapshot through hosted `GetKey`. The client needs a token with **Get Key** permission that can read the key, machine limit and activated devices. Refreshing a snapshot does not activate a device in the hosted API.
+A rejection or invalid signature clears the saved response for that request. A successful deactivation through the proxy clears that device's activation. If you remove a device in the dashboard, the proxy needs a fresh `GetKey` response with the machine limit and full device list to see the change. Set **Cache length (days)** to `0` to clear the publisher's saved proxy responses on startup and require a connection for every check.
+
+If you're still running RC3, keep the cache length at one day or more. RC3 needs a connection for every forwarded ML-DSA check.
+
+**Online with local licensing.** In **Advanced configuration**, choose **Online** and enable floating licenses, named assignments or both. For mixed clients, enable **Sign local responses with ML-DSA**. With **ML-DSA only**, the server already signs local responses with ML-DSA.
+
+Before granting access, the server requests a fresh copy of the license from Devolens through `GetKey`. The client needs a token with **Get Key** permission that can read the key, machine limit and activated devices. Refreshing a snapshot does not activate a device in the hosted API.
 
 ### Outage recovery
 
@@ -34,15 +42,17 @@ A temporary connection failure or an upstream HTTP 502, 503 or 504 response can 
 - **RSA and ML-DSA.** Imported activation files take priority for the licenses they cover. Online snapshots stay in memory while the snapshot and configuration are valid. After a restart, the server needs a fresh snapshot. RSA clients continue using the RSA path.
 - **ML-DSA only.** Locally managed licenses use signed snapshots in `license-service.sqlite` in the cache folder. The server verifies the current publisher key and signature again before reuse, including after a restart. The snapshot, license and configuration must all be valid. This mode does not support local activation-file imports or the legacy RSA disk cache.
 
-For named seats in ML-DSA-only mode, each token has its own verified snapshot. The signed claims must still match the latest verified state, excluding signing time. A newer permission change or signed block supersedes older snapshots.
+For named users and devices in ML-DSA-only mode, each token has its own verified snapshot. The signed claims must still match the latest verified state, excluding signing time. A newer permission change or signed block supersedes older snapshots.
 
-### Moving named seats to ML-DSA only online
+<a name="moving-named-seats-to-ml-dsa-only-online"></a>
+
+### Moving existing assignments to ML-DSA only online
 
 Keep the existing RSA database for rollback. Its assignments use a different publisher identity. Choose a separate cache folder for ML-DSA-only online mode. The first refresh imports assignments from the hosted license. Recreate any assignments made only on the old server.
 
 ### Online configuration signatures
 
-**Sign the configuration with ML-DSA** controls how the server verifies its configuration at startup. **Sign local responses with ML-DSA** controls what clients receive. For an ML-DSA-signed configuration, leave **Path To Config File** empty.
+**Sign the configuration with ML-DSA** controls how the server verifies its configuration at startup. **Sign local responses with ML-DSA** controls what clients receive. The dashboard hides **Additional settings file** for ML-DSA-signed configurations.
 
 - For mixed clients, enable **Sign the configuration with ML-DSA** and optionally set `LICENSE_SERVER_REQUIRE_ML_DSA_ONLINE_CONFIG=true` to enforce it. For an RSA-signed mixed configuration, leave the option off and the variable unset.
 - **ML-DSA only** exports `MLDsaOnlyOnlineConfigV1`. To require this mode, set `LICENSE_SERVER_REQUIRE_ML_DSA_ONLY_ONLINE_CONFIG=true`. This rejects mixed, offline and legacy RSA configurations.
@@ -51,7 +61,7 @@ Leave `LICENSE_SERVER_REQUIRE_ML_DSA` disabled online. It requires strict offlin
 
 ## Issuing and running offline ML-DSA packages
 
-1. Choose **Offline floating licenses** or **Offline named users or devices**. For both, choose **Advanced configuration**, select **Offline** and enable both seat options.
+1. Choose **Offline floating licenses** or **Offline named users or node-locked devices**. For both, choose **Advanced configuration**, select **Offline** and enable both options under **Local licensing**.
 2. Select **ML-DSA only** and **Generate Configuration**. Transfer the signed configuration privately to the server.
 3. As the account owner with License Server access, open **Manage activations** beside the key. Choose **ML-DSA-44** and **Download file only**. This creates an `MLDsaV1` file with signed authorization for offline import. Older `MLDsaOfflineLicenseV1` files remain supported.
 4. [Load the file](offline.md#prepare-the-site), [start the server](../README.md#start-the-server) and check **Licenses**.

@@ -60,7 +60,7 @@ Start Compose from this same terminal. Use a deployment secret for subsequent co
 
 To manage uploads and assignments on **Licenses**, set `LICENSE_SERVER_ADMIN_PASSWORD` in the same environment before starting Compose. Imports require a current signed configuration, a publisher key and a positive file lifetime. The data volume stores uploaded licenses and assignments. Manage files placed in `site/licenses/` from that folder.
 
-For offline seat tests, choose **Offline floating licenses** or **Offline named users or devices** and keep **Maximum license file age (days)** positive. To use both seat types, choose **Advanced configuration**, then **Offline**, and enable both options.
+To test offline licensing, choose **Offline floating licenses** or **Offline named users or node-locked devices**. To use both, choose **Advanced configuration**, select **Offline** and turn on both options under **Local licensing**. Set **Maximum license file age (days)** to at least 1.
 
 ## 3. Start the server
 
@@ -85,7 +85,7 @@ curl 'http://localhost:8080/api/key/Activate' \
 
 Refresh **Licenses** on the same host and port, then expand the key. Under **Active Floating Leases**, **Alex (floating demo)** should have a 15-minute lease. Select **Release Floating Seat** and enter the administrator password. The row disappears, and the seat is immediately available for another request, including from Alex. The button works for both regular and overdraft leases. Applications can also release a lease with `Deactivate` and `Floating=true`.
 
-**Check a named-seat cooldown.** Use a signed configuration with **Allow Local Node-Locked Activations** enabled and **Local Seat Reassignment (Days)** set to `30`. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows a reuse time 30 days after the administrator removed the assignment, even if the user's last activation was weeks earlier.
+**Check the reassignment delay.** Choose **Offline named users or node-locked devices** and set **Reassignment delay (days)** to `30` under **Advanced settings**. Start the server with the new configuration. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows when you can reassign the license, 30 days after removal.
 
 **Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key. Replace its file in `site/licenses/` and run `docker compose up -d --force-recreate`, or import the new file through **Licenses** if you manage it as an upload.
 
@@ -93,25 +93,25 @@ Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1
 
 ## Verify an offline bundle
 
-Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.3.2026-12-16`. Substitute the filename of the archive you built.
+Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.4.2026-12-24`. Substitute the filename of the archive you built.
 
 ```sh
-gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.asc license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz
+gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.asc license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz
 ```
 
 Then check the SHA-256 digest in the directory containing the download. Continue after both checks pass.
 
 | Terminal | Checksum command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
-| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
-| Linux | `sha256sum -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
+| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
+| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.sha256` |
+| Linux | `sha256sum -c license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.sha256` |
 
 Extract the verified archive with your archive utility, or run the following for a first installation. The extracted folder contains `image.tar`, `compose.yaml`, this guide and an SPDX software inventory.
 
 ```sh
 mkdir license-server
-tar -xzf license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -C license-server
+tar -xzf license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz -C license-server
 cd license-server
 ```
 

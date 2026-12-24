@@ -211,6 +211,18 @@ namespace LicenseServer.Tests
             Assert.Equal(config.ValidUntil, verified.ValidUntil);
             Assert.True(LocalSigningPolicy.FromConfiguration(verified).RsaEnabled);
 
+            config.CacheLength = 0;
+            Assert.Equal(0, Read(Sign(), issuerPublicKey).CacheLength);
+            config.LocalFloatingServer = true;
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+            config.LocalFloatingServer = false;
+            config.AllowLocalNodeLockedActivations = true;
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+            config.AllowLocalNodeLockedActivations = false;
+            config.CacheLength = -1;
+            Assert.Throws<InvalidDataException>(() => Read(Sign(), issuerPublicKey));
+            config.CacheLength = 30;
+
             Assert.Throws<InvalidDataException>(() => Read(signed, config.OnlineMlDsaPublisherKey));
             Assert.Throws<InvalidDataException>(() =>
                 OfflinePackage.ReadSignedConfiguration(signed, issuerPublicKey, true, false, out _));
@@ -281,6 +293,12 @@ namespace LicenseServer.Tests
             Assert.True(relay.MlDsaOnlyOnline);
             Assert.False(LocalSigningPolicy.FromConfiguration(relay).RsaEnabled);
             Assert.False(LocalSigningPolicy.FromConfiguration(relay).MlDsaEnabled);
+
+            config.CacheLength = 0;
+            Assert.Equal(0, Read().CacheLength);
+            config.CacheLength = -1;
+            Assert.Throws<InvalidDataException>(() => Read());
+            config.CacheLength = 30;
 
             config.LocalFloatingServer = true;
             config.EnableMlDsaResponses = true;
@@ -665,19 +683,20 @@ namespace LicenseServer.Tests
                     HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
             }
 
-            static HttpListener StartListener(out Uri url)
-            {
-                using var probe = new TcpListener(IPAddress.Loopback, 0);
-                probe.Start();
-                var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-                probe.Stop();
-                url = new Uri($"http://localhost:{port}/");
-                var listener = new HttpListener();
-                listener.Prefixes.Add(url.AbsoluteUri);
-                listener.Start();
-                return listener;
-            }
 #pragma warning restore SYSLIB5006
+        }
+
+        private static HttpListener StartListener(out Uri url)
+        {
+            using var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            url = new Uri($"http://localhost:{port}/");
+            var listener = new HttpListener();
+            listener.Prefixes.Add(url.AbsoluteUri);
+            listener.Start();
+            return listener;
         }
 
 

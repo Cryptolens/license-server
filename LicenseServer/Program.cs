@@ -529,6 +529,7 @@ namespace LicenseServer
                 }
             }
 
+            var proxy = attemptToRefresh && !localFloatingServer && namedPolicy == null;
             try
             {
                 LocalSigning = OfflineTrust?.CreateSigningPolicy(strictMlDsa)
@@ -536,8 +537,11 @@ namespace LicenseServer
                 MlDsaPublisherCacheDays = Math.Min(cacheLength, signedCacheLength);
                 if (!string.IsNullOrEmpty(signedConfiguration?.OnlineMlDsaPublisherKey))
                 {
-                    if (OfflineTrust != null || !attemptToRefresh || MlDsaPublisherCacheDays <= 0)
-                        throw new InvalidOperationException("Online ML-DSA refresh requires online mode and a positive cache length.");
+                    if (OfflineTrust != null || !attemptToRefresh || MlDsaPublisherCacheDays < 0)
+                        throw new InvalidOperationException("Online ML-DSA checks require online mode and a nonnegative cache length.");
+
+                    if (!proxy && MlDsaPublisherCacheDays == 0)
+                        throw new InvalidOperationException("Local licensing requires a cache length of at least one day.");
 
                     OnlineTrust = new OnlinePublisherTrust(signedConfiguration.OnlineMlDsaPublisherKey,
                         MlDsaPublisherCacheDays, signedConfiguration.ValidUntil);
@@ -561,7 +565,8 @@ namespace LicenseServer
             var enableFileManagement = !MlDsaOnlyOnline && signedConfigurationExpiry.HasValue && cacheLength > 0
                 && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LICENSE_SERVER_ADMIN_PASSWORD"));
             var databasePath = Path.Combine(dataDirectory, "license-service.sqlite");
-            var needsLicenseStore = localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
+            var cacheProxyResponses = proxy && OnlineTrust != null && MlDsaPublisherCacheDays > 0;
+            var needsLicenseStore = cacheProxyResponses || localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
                 || enableFileManagement || File.Exists(databasePath);
             Activity = new ActivityLog(databasePath, logRetentionDays);
             try
@@ -579,8 +584,8 @@ namespace LicenseServer
             {
                 try
                 {
-                    if (MlDsaOnlyOnline)
-                        OnlineTrust.EnablePersistence(databasePath);
+                    if (OnlineTrust != null && (proxy || MlDsaOnlyOnline))
+                        OnlineTrust.EnablePersistence(databasePath, cacheProxyResponses: proxy);
                     if (localFloatingServer || namedPolicy != null) FloatingLeases = new FloatingLeaseStore(databasePath, Activity);
                     if (namedPolicy != null)
                     {
@@ -657,7 +662,7 @@ namespace LicenseServer
 
             }
 
-            // ML-DSA-only refresh uses the verified in-memory publisher cache.
+            // Only RSA responses use the legacy disk cache.
             if (cacheLength > 0 && OfflineTrust == null && !MlDsaOnlyOnline)
             {
                 WriteMessage(Helpers.LoadFromLocalCache(licenseCache, WriteMessage, pathToCacheFolder));
@@ -729,6 +734,12 @@ namespace LicenseServer
             {
                 form = FeatureEvents.ReadFields(body, request.ContentType);
                 activity = ActivityEvent.Request(method, form ?? new NameValueCollection());
+            }
+            else if (method == APIMethod.Deactivate && OnlineTrust != null && !localFloatingServer &&
+                NamedAssignments == null && string.Equals(request.ContentType?.Split(';')[0].Trim(),
+                    "application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                activity = ActivityEvent.ProxyDeactivation(body);
             }
             else if (method != APIMethod.Unknown)
             {

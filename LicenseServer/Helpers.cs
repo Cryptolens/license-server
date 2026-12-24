@@ -82,8 +82,13 @@ namespace LicenseServer
             if (onlineTrust != null && !managedFile && named == null && !localFloatingRequest &&
                 string.Equals(requestedFormat, LocalSigningPolicy.Format, StringComparison.Ordinal))
             {
-                activity.Source = "forwarded";
-                Reply(onlineTrust.Relay(newRequest, stream, identity));
+                var response = onlineTrust.Relay(newRequest, stream, nvc, identity, out var fromCache);
+                activity.Source = fromCache ? "local" : "forwarded";
+                if (fromCache)
+                    ReplyFromCache(response);
+                else
+                    Reply(response);
+
                 return null;
             }
 
@@ -860,6 +865,10 @@ namespace LicenseServer
             if (activity != null)
             {
                 var state = ActivityLog.ResponseState(response);
+                if (activity.Operation == nameof(APIMethod.Deactivate) && state == KeyLogStates.Success)
+                    Program.OnlineTrust?.InvalidateDeactivatedDevice(activity.License, activity.Device,
+                        activity.SuccessState == KeyLogStates.FloatingReleased);
+
                 if (activity.Operation == "Activate" && state == KeyLogStates.Success && !string.IsNullOrEmpty(Program.RSAPublicKey)
                     && TryReadVerifiedResponse(response, out var identity, out var verified)
                     && identity.ProductId == activity.License.ProductId && identity.Key == activity.License.Key)

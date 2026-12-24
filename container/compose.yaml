@@ -1,7 +1,7 @@
 name: license-server
 services:
   license-server:
-    image: devolens/license-server:2.14.0-rc.3.2026-12-16
+    image: devolens/license-server:2.14.0-rc.4.2026-12-24
     platform: linux/amd64
     pull_policy: never
     restart: unless-stopped
