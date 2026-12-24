@@ -47,10 +47,10 @@ Keep the configuration private. It can contain signing keys. Only the server adm
 
 ### Start the server
 
-If the server will be offline, [copy the activation files](#offline-setup) to it first.
+For offline use, [choose how to load your licenses](#offline-setup). If you plan to upload them through **Licenses** (v2.14 or later), set `LICENSE_SERVER_ADMIN_PASSWORD` in the server, service or Compose environment before startup.
 
-- **Run the server directly.** Extract the [.NET 10 package](https://github.com/Cryptolens/license-server/releases). [Set the environment variable in PowerShell or Bash](docs/deployment.md#using-environment-variables), then run `.\LicenseServer.exe` in elevated PowerShell or `./LicenseServer` on Linux or macOS.
-- **Run as a Windows service.** [Set the variable for the service and register it](docs/deployment.md#running-the-license-server-as-a-service). A service won't inherit your PowerShell session's variables.
+- **Run the server directly.** Extract the [.NET 10 package](https://github.com/Cryptolens/license-server/releases). [Set `cryptolens_configurationstring` in PowerShell or Bash](docs/deployment.md#using-environment-variables), then run `.\LicenseServer.exe` in elevated PowerShell or `./LicenseServer` on Linux or macOS.
+- **Run as a Windows service.** [Configure and register the service](docs/deployment.md#running-the-license-server-as-a-service). A service won't inherit your PowerShell session's variables.
 - **Run it in Docker.** Follow the [Docker Compose guide](container/README.md) to build the image or load it from an offline bundle, then run `docker compose up -d`.
 
 Open [http://localhost:8080](http://localhost:8080) on the server to check that it's running. If you chose a different port in **Advanced settings**, use that port here and in your app.
@@ -78,7 +78,12 @@ The proxy checks with Devolens first. If the connection drops, it can [reuse a r
 
 ### Offline setup
 
-In **Products**, open **Manage activations** next to each license. [Choose the file format for your signing mode](docs/offline.md#prepare-the-site), then click **Download file only**. Copy the `.skm` files to `licensefiles/` in the server's working directory, or `site/licenses/` for Docker Compose. Once the server starts, check that the licenses appear under **Licenses**.
+In **Products**, open **Manage activations** next to each license. [Choose the file format for your signing mode](docs/offline.md#prepare-the-site), then click **Download file only**. You can load the signed `.skm` file in either of two ways.
+
+- **Upload through the web interface (recommended for v2.14 and later).** Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. On the local server, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. [Uploads](docs/offline.md#import-and-remove-license-files) survive restarts.
+- **Load from a folder.** For automated deployments or v2.13, place the files in the configured activation folder before startup. The default is `licensefiles/` in the server's working directory. With Docker Compose, use `site/licenses/` beside `compose.yaml`. To update a license loaded this way, replace the file there and restart the server.
+
+Create any configured activation folder before startup. It can stay empty if you use uploads.
 
 <a name="floating-licenses-offline"></a>
 <a name="named-users-and-node-locked-devices-offline"></a>

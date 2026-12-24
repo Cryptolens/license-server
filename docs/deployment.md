@@ -68,11 +68,11 @@ On v2.14 or later, you can use the downloaded file when transferring the configu
 ./LicenseServer -config-file /path/to/license-server-config.txt
 ```
 
-For offline use, [prepare the activation files](offline.md) as well. If a folder is configured, create it before launching. The server checks configured paths even if there are no licenses to import.
+For offline use, [choose how to load the licenses](offline.md#prepare-the-site). Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup to upload files on **Licenses**, or place the files in the activation folder. Create any configured folder before launching, even if you leave it empty.
 
 ## Running the license server as a service
 
-Use absolute paths for the server, configuration, activation folder and cache folder. Give the service account read access to the configuration and activation files, and write access to the cache folder. If the service is already installed, update its configuration and restart it. Register a new service only once.
+Use absolute paths for the server, configuration, activation folder and cache folder. Give the service account read access to the configuration and activation files, and write access to the cache folder. For web uploads on v2.14 or later, set `LICENSE_SERVER_ADMIN_PASSWORD` in the service environment. If the service is already installed, update its configuration and restart it. Register a new service only once.
 
 ### With an environment variable (v2.13 and later)
 

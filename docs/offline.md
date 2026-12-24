@@ -18,13 +18,15 @@ On the [product page](https://app.cryptolens.io/Product), open **Manage activati
 | RSA and ML-DSA | **RSA Other languages** | The local server signs in the client's requested format for named, floating or both seat types |
 | ML-DSA only | **ML-DSA-44** | The local server signs for named, floating or both seat types. The account owner must [authorize the import](ml-dsa.md#issuing-and-running-offline-ml-dsa-packages) |
 
-Copy the `.skm` files to the configured activation folder (`licensefiles/` by default) under the working directory. Create that folder before startup. For manual imports, you can leave **Activation File Folder** blank. Start the server and check **Licenses**. Use one server per seat pool and preserve the cache directory between restarts.
+For most installations, we recommend [uploading the signed `.skm` files through the web interface](#import-and-remove-license-files). Set `LICENSE_SERVER_ADMIN_PASSWORD` in the server or Compose environment before startup. You can leave **Activation File Folder** blank or create the configured folder and leave it empty.
+
+For automated deployments or v2.13, put the files in the configured activation folder before startup. The default is `licensefiles/` in the working directory. With Docker Compose, use `site/licenses/` beside `compose.yaml`. Check **Licenses** after startup. Use one server to manage each license and preserve the data directory between restarts.
 
 ## Import and remove license files
 
-With a current signed configuration, a publisher public key and a positive maximum file age, set `LICENSE_SERVER_ADMIN_PASSWORD` and restart the server to enable file management. With Docker Compose, apply the environment change with `docker compose up -d`. Use HTTPS for remote administration.
+Web uploads require v2.14 or later, a current signed configuration, a publisher public key and a positive maximum file age. If the server is already running, restart it after setting `LICENSE_SERVER_ADMIN_PASSWORD`. With Docker Compose, apply the environment change with `docker compose up -d`. Use HTTPS for remote administration.
 
-On **Licenses**, open **Import License File**, select a signed `.skm` file and enter the administrator password. The server verifies the signature, saves the original file in `license-service.sqlite`, and loads it immediately. Import a more recently signed file for the same product and key to replace it. To delete the upload, expand the license and select **Remove Uploaded License**. Replacement and removal preserve local seat history and assignments. Previously issued client responses follow the application's signature freshness policy.
+On the local server, open **Licenses → Import License File**, choose a signed `.skm` file, enter the administrator password and click **Import**. The server verifies the signature, saves the original file in `license-service.sqlite` and loads it immediately. Import a more recently signed file for the same product and key to replace it. To delete the upload, expand the license and select **Remove Uploaded License**. Replacement and removal preserve local history and assignments. Previously issued client responses follow the application's signature freshness policy.
 
 Files placed in the activation folder are read into memory at startup. SQLite records their product and key so an old response cache cannot restore a removed file. Replace or remove those files in their folder, then restart the server. If the same license exists in both locations, the folder takes priority and the dashboard identifies the unused upload. The signed server configuration still comes from your deployment settings.
 
@@ -88,8 +90,10 @@ The **Licenses** page shows each license's named-user assignments separately fro
 
 Select **Offline named users or node-locked devices** or enable **Allow Local Node-Locked Activations** in **Advanced configuration**. Under **Advanced settings**, set **Reassignment delay (days)** to the number of days to wait after removing a user or device. Leave it blank or enter `0` to reassign the license immediately.
 
-1. Put the publisher-signed license file in the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
-2. To manage seats, set `LICENSE_SERVER_ADMIN_PASSWORD` in the server environment and restart the process. With Docker Compose, run `docker compose up -d` from the Compose directory to apply the new environment. Open **Licenses**, expand the license, and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
+Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup to manage assignments. If the server is already running, restart it or run `docker compose up -d` to apply the change.
+
+1. [Upload the signed license](#import-and-remove-license-files) or load it from the activation folder. The first import copies its device assignments into `license-service.sqlite`. Replacing the file updates license terms and keeps local assignments. Keep the database when replacing the container.
+2. Open **Licenses**, expand the license and enter the user or device ID your application sends as `MachineCode`. Use HTTPS when entering the password over the network.
 3. Point the application at the local server and verify the response with the public key shown on the configuration page. If you call the Web API directly, send `Sign=true` and `SignMethod=1` for RSA or `LicenseFormat=MLDsaV1` for [ML-DSA](ml-dsa.md).
 
 To remove a user or device, open its license, select **Remove Assignment** beside the ID, and enter the administrator password. The assignment ends immediately. The cooldown starts when the administrator removes the assignment, even if the user's last activation was weeks earlier. With a 30-day cooldown, the seat counts toward the limit for 30 days from removal. **Seats in Cooldown** shows when it becomes available again. Other free seats can be assigned during that time.

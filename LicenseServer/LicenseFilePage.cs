@@ -163,7 +163,7 @@ namespace LicenseServer
                     new XAttribute("aria-describedby", "license-file-hint"))),
                     new XElement("small", new XAttribute("id", "license-file-hint"), "Choose a signed .skm file, up to 8 MiB.")),
                 AdminPasswordField(),
-                new XElement("p", "A newer file for the same product and license key replaces the previous import."),
+                new XElement("p", "Uploads are saved in the local database and survive restarts. A newer file for the same product and license key replaces the previous import."),
                 ActionFooter("Import"));
 
             var action = LicenseAction("Import License File", form, "btn-primary");

@@ -821,6 +821,39 @@ namespace LicenseServer.Tests
             new LocalLicenseFiles(DatabasePath, cache, assignments, policy.RSAPublicKey, policy.CacheLength, policy.ValidUntil);
 
         [Fact]
+        public void EmptyLicensesPageExplainsHowToUploadOnlyWhenImportsAreSupported()
+        {
+            var cache = new Dictionary<LAKey, LAResult>();
+            var files = FileStore(cache);
+            const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
+            var previous = Environment.GetEnvironmentVariable(variable);
+
+            try
+            {
+                Environment.SetEnvironmentVariable(variable, null);
+                var disabled = ServerPages.LicenseList(cache.Values, errors, localFiles: files, floating: floating);
+                Assert.Contains(variable, disabled.Value);
+                Assert.DoesNotContain("Import License File", disabled.Value);
+
+                Environment.SetEnvironmentVariable(variable, Guid.NewGuid().ToString());
+                var enabled = ServerPages.LicenseList(cache.Values, errors, localFiles: files, floating: floating);
+                Assert.Contains("Import License File", enabled.Value);
+                Assert.Contains("activation folder", enabled.Value);
+                Assert.DoesNotContain(variable, enabled.Value);
+
+                var expired = new LocalLicenseFiles(DatabasePath, cache, null, policy.RSAPublicKey, 10, DateTimeOffset.UtcNow.AddDays(-1));
+                Assert.DoesNotContain("Import License File",
+                    ServerPages.LicenseList(cache.Values, errors, localFiles: expired, floating: floating).Value);
+                Assert.DoesNotContain("Import License File",
+                    ServerPages.LicenseList(cache.Values, errors, floating: floating).Value);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+            }
+        }
+
+        [Fact]
         public void UploadRetainsOriginalAndAssignmentsAcrossReplacementRemovalAndRestart()
         {
             var format = new LAKey { ProductId = key.ProductId, Key = key.Key, SignMethod = 1 };

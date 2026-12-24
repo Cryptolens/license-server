@@ -23,9 +23,11 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 ## 2. Set the configuration
 
-On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose your setup and signing mode. Keep the server port at `8080` for the supplied Compose file. Select **Generate Configuration**.
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), choose your setup and signing mode. Keep the server port at `8080` for the supplied Compose file.
 
-Create `site/licenses/` beside `compose.yaml`. For offline use, put the signed activation files there. Choose **one** configuration source for the server.
+For offline licensing, choose **Offline floating licenses** or **Offline named users or node-locked devices**. To use both, choose **Advanced configuration**, select **Offline** and turn on both options under **Local licensing**. Set **Maximum license file age (days)** to at least 1.
+
+Select **Generate Configuration**. Create `site/licenses/` beside `compose.yaml` for the volume mount. It can stay empty. Choose **one** configuration source for the server.
 
 - **Environment variable.** Select **Copy configuration string** and set `cryptolens_configurationstring` in the Compose environment to that value. You can use a deployment secret or the terminal commands below.
 - **File.** Expand **Configuration file and installation instructions**, select **Download configuration file** and save it as `site/license-server-config.txt`. Leave `cryptolens_configurationstring` empty or unset so Compose uses the file. Check [file permissions](#site-settings-and-updates).
@@ -58,9 +60,14 @@ Start Compose from this same terminal. Use a deployment secret for subsequent co
 
 </details>
 
-To manage uploads and assignments on **Licenses**, set `LICENSE_SERVER_ADMIN_PASSWORD` in the same environment before starting Compose. Imports require a current signed configuration, a publisher key and a positive file lifetime. The data volume stores uploaded licenses and assignments. Manage files placed in `site/licenses/` from that folder.
+### Load your licenses
 
-To test offline licensing, choose **Offline floating licenses** or **Offline named users or node-locked devices**. To use both, choose **Advanced configuration**, select **Offline** and turn on both options under **Local licensing**. Set **Maximum license file age (days)** to at least 1.
+Skip this step for the **Online reverse proxy**. For offline use, [download a signed `.skm` file](../docs/offline.md#prepare-the-site) for each license. Choose how you want to load it.
+
+- **Upload through the web interface (recommended).** Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment before starting the container. After startup, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. The `license-data` volume keeps uploads across restarts. To renew a license, upload a more recently signed file.
+- **Load from a folder.** For automated deployments, keep the default activation folder and put the files in `site/licenses/` before startup. Replace these files on the host and restart the container to load changes. [Folder files take priority](../docs/offline.md#import-and-remove-license-files) over uploads for the same license.
+
+Set `LICENSE_SERVER_ADMIN_PASSWORD` to manage named assignments even if you load licenses from a folder.
 
 ## 3. Start the server
 
@@ -87,7 +94,7 @@ Refresh **Licenses** on the same host and port, then expand the key. Under **Act
 
 **Check the reassignment delay.** Choose **Offline named users or node-locked devices** and set **Reassignment delay (days)** to `30` under **Advanced settings**. Start the server with the new configuration. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows when you can reassign the license, 30 days after removal.
 
-**Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key. Replace its file in `site/licenses/` and run `docker compose up -d --force-recreate`, or import the new file through **Licenses** if you manage it as an upload.
+**Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key and import it through **Licenses → Import License File**. If the license came from `site/licenses/`, replace the file there and run `docker compose up -d --force-recreate` instead.
 
 Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. Starting at five, the sixth call is denied. With this daily rule, the first counter read or change after midnight UTC restores the allowance. `Freq=30` schedules resets on days 30, 60, 90 and so on of the UTC year. Calendar-month resets are unsupported.
 
@@ -119,7 +126,7 @@ cd license-server
 
 - **Configuration file.** With the deployment variable unset or empty, Compose reads `site/license-server-config.txt`. Keep the file private and readable by container user ID `1654`. On Linux, `chmod 600 site/license-server-config.txt`, `setfacl -m u:1654:x site` and `setfacl -m u:1654:r site/license-server-config.txt` grant that access. For restricted license files, run `setfacl -R -m u:1654:rX site/licenses`.
 - **Renewal and ports.** After updating a deployment secret, run `docker compose up -d`. After replacing a signed file, run `docker compose up -d --force-recreate`. An invalid or expired signed value stops the server. To change the host port, set `LICENSE_SERVER_PORT` before starting.
-- **Offline floating licenses.** Choose **Offline floating licenses** and keep the default activation folder. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
+- **Activation folder.** Both the default `licensefiles` folder and `/licenses` read files mounted from `site/licenses/`. Web uploads stay in the database on the `license-data` volume.
 - **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, assigned seats, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
 - **First upgrade from in-memory floating seats.** Stop the old server and allow its outstanding floating leases to expire before issuing seats from the upgraded server. The old server has no persisted leases to import.
 

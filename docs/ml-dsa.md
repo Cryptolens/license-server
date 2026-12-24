@@ -64,7 +64,7 @@ Leave `LICENSE_SERVER_REQUIRE_ML_DSA` disabled online. It requires strict offlin
 1. Choose **Offline floating licenses** or **Offline named users or node-locked devices**. For both, choose **Advanced configuration**, select **Offline** and enable both options under **Local licensing**.
 2. Select **ML-DSA only** and **Generate Configuration**. Transfer the signed configuration privately to the server.
 3. As the account owner with License Server access, open **Manage activations** beside the key. Choose **ML-DSA-44** and **Download file only**. This creates an `MLDsaV1` file with signed authorization for offline import. Older `MLDsaOfflineLicenseV1` files remain supported.
-4. [Load the file](offline.md#prepare-the-site), [start the server](../README.md#start-the-server) and check **Licenses**.
+4. Set `LICENSE_SERVER_ADMIN_PASSWORD`, [start the server](../README.md#start-the-server) and [upload the file](offline.md#import-and-remove-license-files) on **Licenses → Import License File**. For automatic loading, place the file in the configured activation folder before startup instead.
 
 The signed configuration selects ML-DSA-only responses. Optionally set `LICENSE_SERVER_REQUIRE_ML_DSA=true` to require strict offline mode at startup.
 
