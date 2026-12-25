@@ -1,4 +1,4 @@
-# Run the license server with Docker
+# Run the License Server with Docker
 
 Use Docker Compose to build the server locally and test your application's licensing integration. For an air-gapped deployment, you can [package the image on a connected build machine](#packaging-an-offline-bundle) and test the same archive you plan to distribute.
 
@@ -7,7 +7,7 @@ Use Docker Compose to build the server locally and test your application's licen
 | Windows PC | Docker Desktop in **Linux containers** mode. [Windows setup](https://docs.docker.com/desktop/setup/install/windows-install/) |
 | macOS, Intel or Apple silicon | Docker Desktop. Building from source selects the Mac's architecture. [Mac setup](https://docs.docker.com/desktop/setup/install/mac-install/) |
 | Linux, x86-64 or Arm64 | Docker Engine with the Compose plugin. [Linux setup](https://docs.docker.com/compose/install/linux/) |
-| Windows Server | Use the standalone [Windows service](https://github.com/Cryptolens/license-server#running-the-license-server-as-a-service), or run the container in a Linux VM. |
+| Windows Server | Use the standalone [Windows service](https://github.com/Cryptolens/license-server/blob/master/docs/deployment.md#running-the-license-server-as-a-service), or run the container in a Linux VM. |
 
 ## 1. Prepare the image
 
@@ -23,33 +23,53 @@ The offline image is Linux x86-64. Docker Desktop can run it on an x64 Windows P
 
 ## 2. Set the configuration
 
-On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer), select **Generate Configuration** and **Download configuration**. Create `site/licenses/` beside `compose.yaml` and save the downloaded file as `site/license-server-config.txt`. The file can contain private signing keys. Limit access to the server and its administrators and check the [file permissions](#site-settings-and-updates). For offline use, put activation files in `site/licenses/`.
+On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer?serverVersion=2.14), select **2.14 RC**, then choose a [template](https://github.com/Cryptolens/license-server#choose-a-template) and signing mode. Keep the server port at `8080` for the supplied Compose file.
 
-Alternatively, set the deployment secret `cryptolens_configurationstring` to **Configuration Data**. Compose uses the file only when this variable is empty or unset.
+To check devices already activated in Devolens, choose **Offline verification only** and match the file's signature with **RSA** or [**ML-DSA only**](https://github.com/Cryptolens/license-server/blob/master/docs/ml-dsa.md#issuing-and-running-offline-ml-dsa-packages). To manage both floating licenses and local assignments, choose **Offline floating licenses, named users and node-locked devices**. For offline use, set **Maximum license file age (days)** to at least 1 under **Advanced settings**.
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment and run `docker compose up -d` to enable administrator actions on **Licenses**. With a current signed configuration, a publisher public key and a positive cache length, administrators can import, replace and remove signed license uploads. The data volume stores uploads and assignments. Manage files placed in `site/licenses/` from that folder.
+For web uploads, leave **Activation File Folder** blank. To load licenses at startup, set it to `licensefiles` under **Advanced settings**. Select **Generate Configuration**.
 
-For offline seat tests, choose **Offline** and set a positive **Cache Length** in the signed configuration. Select **Enable Local Floating License Server** to issue and release floating leases. Select **Allow Local Node-Locked Activations** if you also want to assign named users or devices. Each mode can be tested independently.
+Create `site/licenses/` beside `compose.yaml` for the volume mount. It can stay empty. Choose **one** configuration source for the server.
+
+- **Environment variable.** Select **Copy configuration string** and set `cryptolens_configurationstring` in the Compose environment to that value. You can use a deployment secret or the terminal commands below.
+- **File.** Expand **Configuration file and installation instructions**, select **Download configuration file** and save it as `site/license-server-config.txt`. Leave `cryptolens_configurationstring` empty or unset so Compose uses the file. Check [file permissions](#site-settings-and-updates).
+
+Both contain the same signed configuration. It may include private signing keys. Limit access to server administrators and keep the configuration out of source control.
 
 <details>
-<summary>Paste the configuration in a terminal</summary>
+<summary>Set the environment variable in a terminal</summary>
 
-**Windows PowerShell** prompts for the value with the input hidden.
+**Windows PowerShell.** Run the block, choose **Copy configuration string** in the dashboard when prompted and press Enter in PowerShell.
 
 ```powershell
-$secret = Read-Host 'Paste Configuration Data' -AsSecureString
-$env:cryptolens_configurationstring = [System.Net.NetworkCredential]::new('', $secret).Password
+& {
+    Read-Host 'Copy the configuration string, then press Enter'
+    $value = Get-Clipboard -Raw
+    if ([string]::IsNullOrWhiteSpace($value)) { throw 'Copy the configuration string first.' }
+    $env:cryptolens_configurationstring = $value.Trim()
+}
 ```
 
-**macOS Terminal or Linux Bash** also accepts a hidden paste. Run the following, paste the value when prompted, and press Enter.
+**Linux or macOS.** Run this command in Bash. At the prompt, paste the configuration string and press Enter. The input stays hidden.
 
-```sh
-printf 'Paste Configuration Data: ' && IFS= read -rs cryptolens_configurationstring && echo && export cryptolens_configurationstring
+```bash
+IFS= read -rs -n 131072 -p 'Paste the configuration string, then press Enter: ' cryptolens_configurationstring &&
+    echo && [[ -n "$cryptolens_configurationstring" ]] &&
+    export cryptolens_configurationstring
 ```
 
-The variable belongs to this terminal session. Use a deployment secret for subsequent container recreations.
+Start Compose from this same terminal. Use a deployment secret for subsequent container recreations.
 
 </details>
+
+### Load your licenses
+
+The **Online reverse proxy** requires no license files. For offline use, [download a signed `.skm` file](https://github.com/Cryptolens/license-server/blob/master/docs/offline.md#prepare-the-site) for each license. Choose how you want to load it.
+
+- **Upload through the web interface (recommended).** Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment before starting the container. After startup, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. The `license-data` volume keeps uploads across restarts. To update a license, upload a more recently signed file.
+- **Load from a folder.** If you set **Activation File Folder** to `licensefiles`, put the files in `site/licenses/` before startup. Replace these files on the host and restart the container to load changes. For the same license, [files in the activation folder take priority over uploads](https://github.com/Cryptolens/license-server/blob/master/docs/offline.md#import-and-remove-license-files).
+
+Set `LICENSE_SERVER_ADMIN_PASSWORD` to manage named assignments even if you load licenses from a folder.
 
 ## 3. Start the server
 
@@ -61,7 +81,9 @@ Open `http://localhost:8080` on the host to check the server. Point clients to `
 
 ## Test offline licensing
 
-**Create and release a floating lease.** A loaded `.skm` file appears on **Licenses**. Its floating lease count stays at zero until a client requests a seat. From a Bash terminal on the Docker host, use a test license with one free seat. Substitute the product ID and license key shown on **Licenses**, and change port `8080` if you set `LICENSE_SERVER_PORT`.
+**Request and release a floating license.** When you import a signed `.skm` file, the license appears on **Licenses**. The first lease starts when a client requests one. For this test, choose a license with capacity for one more user. Run the command in Bash on the Docker host. Use the product ID and license key from **Licenses**. If you set `LICENSE_SERVER_PORT`, replace `8080` with that port.
+
+Choose **Offline floating licenses** or the combined template. To release a lease through the web interface, set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. For **ML-DSA only**, add `--data 'LicenseFormat=MLDsaV1'` to the request.
 
 ```bash
 curl 'http://localhost:8080/api/key/Activate' \
@@ -69,38 +91,38 @@ curl 'http://localhost:8080/api/key/Activate' \
   --data-urlencode 'Key=YOUR_LICENSE_KEY' \
   --data-urlencode 'MachineCode=demo-floating-alex' \
   --data-urlencode 'FriendlyName=Alex (floating demo)' \
-  --data 'SignMethod=1&FloatingTimeInterval=900'
+  --data 'Sign=true&SignMethod=1&FloatingTimeInterval=900'
 ```
 
-Refresh **Licenses** on the same host and port, then expand the key. Under **Active Floating Leases**, **Alex (floating demo)** should have a 15-minute lease. Select **Release Floating Seat** and enter the administrator password. The row disappears, and the seat is immediately available for another request, including from Alex. The button works for both regular and overdraft leases. Applications can also release a lease with `Deactivate` and `Floating=true`.
+Refresh **Licenses** and expand the license. Under **Active Floating Leases**, look for a 15-minute lease for **Alex (floating demo)**. Select **Release Floating Seat** and enter the administrator password. The lease ends immediately, and Alex or another user can request a new one. You can release both regular and overdraft leases. Applications can also call `Deactivate` with `Floating=true`.
 
-**Check a named-seat cooldown.** Use a signed configuration with **Allow Local Node-Locked Activations** enabled and **Local Seat Reassignment (Days)** set to `30`. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows a reuse time 30 days after the administrator removed the assignment, even if the user's last activation was weeks earlier.
+**Check the reassignment delay.** Choose **Offline named users or node-locked devices** and set **Reassignment delay (days)** to `30` under **Advanced settings**. Start the server with the new configuration. On **Licenses**, assign a test user, then select **Remove Assignment** and confirm with the administrator password. **Seats in Cooldown** shows when you can reassign the license, 30 days after removal.
 
-**Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key. Replace its file in `site/licenses/` and run `docker compose up -d --force-recreate`, or import the new file through **Licenses** if you manage it as an upload.
+**Check a daily CI quota.** In the publisher dashboard, create `runs` on the license key with integer value `5`. On the same key, create `cryptolens_dobjreset` with string value `[{"Name":"runs","Freq":1,"Default":5}]`. Download a fresh signed `.skm` for that key and import it through **Licenses → Import License File**. If the license came from `site/licenses/`, replace the file there and run `docker compose up -d --force-recreate` instead.
 
 Call `DecrementIntValueToKey` with the product ID, key, `Name=runs`, `IntValue=1`, `EnableBound=true` and `Bound=0`. Starting at five, the sixth call is denied. With this daily rule, the first counter read or change after midnight UTC restores the allowance. `Freq=30` schedules resets on days 30, 60, 90 and so on of the UTC year. Calendar-month resets are unsupported.
 
 ## Verify an offline bundle
 
-Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.3.2026-12-16`. Substitute the filename of the archive you built.
+Before extracting the archive, verify its signature with the public keyring for your release signing key. Distribute this keyring through a trusted channel. The examples below use `release-keys.gpg` and version `2.14.0-rc.4.2026-12-24`. Substitute the filename of the archive you built.
 
 ```sh
-gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.asc license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz
+gpgv --keyring ./release-keys.gpg license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.asc license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz
 ```
 
 Then check the SHA-256 digest in the directory containing the download. Continue after both checks pass.
 
 | Terminal | Checksum command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
-| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
-| Linux | `sha256sum -c license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz.sha256` |
+| Windows PowerShell | `Get-FileHash .\license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz -Algorithm SHA256`. Compare the hash with the one in the `.sha256` file. |
+| macOS Terminal | `shasum -a 256 -c license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.sha256` |
+| Linux | `sha256sum -c license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz.sha256` |
 
 Extract the verified archive with your archive utility, or run the following for a first installation. The extracted folder contains `image.tar`, `compose.yaml`, this guide and an SPDX software inventory.
 
 ```sh
 mkdir license-server
-tar -xzf license-server-2.14.0-rc.3.2026-12-16-linux-amd64.tar.gz -C license-server
+tar -xzf license-server-2.14.0-rc.4.2026-12-24-linux-amd64.tar.gz -C license-server
 cd license-server
 ```
 
@@ -108,9 +130,9 @@ cd license-server
 
 - **Configuration file.** With the deployment variable unset or empty, Compose reads `site/license-server-config.txt`. Keep the file private and readable by container user ID `1654`. On Linux, `chmod 600 site/license-server-config.txt`, `setfacl -m u:1654:x site` and `setfacl -m u:1654:r site/license-server-config.txt` grant that access. For restricted license files, run `setfacl -R -m u:1654:rX site/licenses`.
 - **Renewal and ports.** After updating a deployment secret, run `docker compose up -d`. After replacing a signed file, run `docker compose up -d --force-recreate`. An invalid or expired signed value stops the server. To change the host port, set `LICENSE_SERVER_PORT` before starting.
-- **Offline floating licenses.** Choose **Offline**, turn on **Enable Local Floating License Server**, and set a positive **Cache Length**. Both the default `licensefiles` folder and `/licenses` read the site's mounted license files.
-- **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, assigned seats, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
-- **First upgrade from in-memory floating seats.** Stop the old server and allow its outstanding floating leases to expire before issuing seats from the upgraded server. The old server has no persisted leases to import.
+- **Activation folder.** Both `licensefiles` and `/licenses` point to `site/licenses/` on the host. If you leave **Activation File Folder** blank, the server skips this folder at startup. Web uploads stay in the database on the `license-data` volume.
+- **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, user and device assignments, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
+- **Moving from v2.13?** Follow the [migration guide](https://github.com/Cryptolens/license-server/blob/master/docs/upgrading.md) before starting the container.
 
 ## Packaging an offline bundle
 

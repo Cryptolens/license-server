@@ -5,8 +5,9 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Net;
-#if NET10_0_OR_GREATER
+#if NET5_0_OR_GREATER
 using System.Net.Http;
+using System.Net.Sockets;
 #endif
 using System.Security.Cryptography;
 using System.Text;
@@ -17,32 +18,57 @@ using Newtonsoft.Json.Linq;
 
 namespace LicenseServer
 {
-    internal sealed class OnlinePublisherTrust
+    internal sealed partial class OnlinePublisherTrust
     {
         // The hosted API and the local License Server use independent clocks.
         internal static readonly TimeSpan AllowedFutureSignatureSkew = TimeSpan.FromSeconds(5);
 
         private readonly string publisherPem;
+        private readonly string rsaPublicKey;
         private readonly string publisherKeyId;
         private readonly int cacheDays;
         private readonly DateTimeOffset configurationExpiry;
         private string cacheConnectionString;
+        private bool cacheProxyResponses;
+        private string pairedProxyPublisherId;
+        private DateTimeOffset nextCacheCleanup;
         // Online refresh entries are separate from manually imported files and the legacy RSA disk cache.
         private readonly Dictionary<(LAKeyGeneral License, string Token), LAResult> refreshed =
             new Dictionary<(LAKeyGeneral, string), LAResult>();
 
         internal OnlinePublisherTrust(string publisherPem, int cacheDays, DateTimeOffset configurationExpiry)
+            : this(publisherPem, cacheDays, configurationExpiry, OfflinePackage.PublicKeyId(publisherPem))
         {
-            this.publisherPem = publisherPem;
-            this.cacheDays = cacheDays;
-            this.configurationExpiry = configurationExpiry;
-            publisherKeyId = OfflinePackage.PublicKeyId(publisherPem);
         }
 
-        internal string ReadVerifiedClaims(string response, LAKeyGeneral expected, DateTimeOffset now)
+        private OnlinePublisherTrust(string publisherPem, int cacheDays, DateTimeOffset configurationExpiry, string keyId,
+            string rsaPublicKey = null)
+        {
+            this.publisherPem = publisherPem;
+            this.rsaPublicKey = rsaPublicKey;
+            this.cacheDays = cacheDays;
+            this.configurationExpiry = configurationExpiry;
+            publisherKeyId = keyId;
+        }
+
+        internal static OnlinePublisherTrust ForRsaProxy(string publicKey, int days, DateTimeOffset expiry)
+        {
+            // Share the snapshot store, but isolate each publisher and response format.
+            using (var hash = SHA256.Create())
+            {
+                var id = "rsa:" + Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(publicKey)));
+                return new OnlinePublisherTrust(null, days, expiry, id, publicKey);
+            }
+        }
+
+        internal JObject ReadVerifiedClaims(string response, LAKeyGeneral expected, DateTimeOffset now,
+            Action<LAKey, LAResult> observeRsa = null)
         {
             if (configurationExpiry <= now || string.IsNullOrEmpty(response) || response.Length > LocalLicenseFiles.MaxFileBytes)
                 throw new InvalidDataException("The signing configuration expired or the hosted response is too large.");
+
+            if (rsaPublicKey != null)
+                return ReadRsaClaims(response, expected, observeRsa);
 
             var signed = OfflinePackage.ReadSignedLicense(OfflinePackage.Parse(response), publisherPem);
             var claims = (JObject)signed["license"];
@@ -53,22 +79,7 @@ namespace LicenseServer
                 throw new InvalidDataException("The hosted license does not match the requested product and key.");
             }
 
-            return claims.ToString(Formatting.None);
-        }
-
-        internal string Relay(HttpWebRequest request, byte[] body, LAKeyGeneral expected)
-        {
-            try
-            {
-                var response = Download(request, body);
-                ReadVerifiedClaims(response, expected, DateTimeOffset.UtcNow);
-                return response;
-            }
-            catch (Exception ex) when (IsReadFailure(ex))
-            {
-                (ex as WebException)?.Response?.Dispose();
-                return Helpers.ErrorResponse("The hosted ML-DSA license could not be retrieved or verified.");
-            }
+            return claims;
         }
 
         internal string Refresh(HttpWebRequest request, NameValueCollection form, LAKeyGeneral expected, out LAResult entry,
@@ -117,7 +128,7 @@ namespace LicenseServer
                 }
                 else
                 {
-                    SaveSnapshot(expected, accessTokenFingerprint, response, current);
+                    SaveSnapshot(expected, accessTokenFingerprint, response, current.SignDate, current.LicenseKey.Expires);
                 }
 
                 entry = current;
@@ -156,7 +167,7 @@ namespace LicenseServer
         private LAResult VerifySnapshot(string response, LAKeyGeneral expected, DateTimeOffset now,
             bool recordUnusableLicense = false)
         {
-            var claims = ReadVerifiedClaims(response, expected, now);
+            var claims = ReadVerifiedClaims(response, expected, now).ToString(Formatting.None);
             var license = Helpers.ReadOfflineLicenseClaims(claims, cacheDays, AllowedFutureSignatureSkew, now);
             if (!license.HasSignedDeviceList ||
                 (!recordUnusableLicense && (license.LicenseKey.Block || license.LicenseKey.Expires <= now.UtcDateTime)))
@@ -184,8 +195,11 @@ namespace LicenseServer
             return token;
         }
 
-        internal void EnablePersistence(string databasePath)
+        internal void EnablePersistence(string databasePath, bool cacheProxyResponses = false,
+            OnlinePublisherTrust pairedProxy = null)
         {
+            this.cacheProxyResponses = cacheProxyResponses && cacheDays > 0;
+            pairedProxyPublisherId = this.cacheProxyResponses ? pairedProxy?.publisherKeyId : null;
             cacheConnectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
             using (var connection = OpenCache())
             using (var transaction = connection.BeginTransaction())
@@ -211,11 +225,31 @@ namespace LicenseServer
                     command.ExecuteNonQuery();
                 }
 
-                command.CommandText = "DELETE FROM online_mldsa_licenses_by_token WHERE expires_at <= $now;";
-                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                command.ExecuteNonQuery();
+                if (cacheProxyResponses && cacheDays == 0)
+                {
+                    // A later restart with caching enabled must not restore pre-disable responses.
+                    command.CommandText = @"DELETE FROM online_mldsa_licenses_by_token
+                        WHERE publisher_key_id=$publisher AND token_id GLOB 'proxy:*';";
+                    command.Parameters.AddWithValue("$publisher", publisherKeyId);
+                    command.ExecuteNonQuery();
+                }
+
+                PruneExpiredSnapshots(connection, transaction, DateTimeOffset.UtcNow);
                 transaction.Commit();
             }
+        }
+
+        private void PruneExpiredSnapshots(SqliteConnection connection, SqliteTransaction transaction, DateTimeOffset now)
+        {
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM online_mldsa_licenses_by_token WHERE expires_at <= $now;";
+                command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
+                command.ExecuteNonQuery();
+            }
+
+            nextCacheCleanup = now.AddHours(1);
         }
 
         private SqliteConnection OpenCache()
@@ -225,22 +259,29 @@ namespace LicenseServer
             return connection;
         }
 
-        private SqliteCommand CacheCommand(SqliteConnection connection, LAKeyGeneral key, string fingerprint)
+        private static string TokenCacheId(string fingerprint) =>
+            Convert.ToBase64String(BindSnapshot(fingerprint, "devolens:online-mldsa:cache-token"));
+
+        private SqliteCommand CacheCommand(SqliteConnection connection, LAKeyGeneral key, string id)
         {
             var command = connection.CreateCommand();
             command.Parameters.AddWithValue("$publisher", publisherKeyId);
             command.Parameters.AddWithValue("$product", key.ProductId);
             command.Parameters.AddWithValue("$key", key.Key);
-            // Derive a lookup ID separately from the binding of the exact signed envelope.
-            command.Parameters.AddWithValue("$token", Convert.ToBase64String(BindSnapshot(fingerprint, "devolens:online-mldsa:cache-token")));
+            command.Parameters.AddWithValue("$token", id);
             return command;
         }
 
-        private void SaveSnapshot(LAKeyGeneral key, string fingerprint, string envelope, LAResult license)
+        private void SaveSnapshot(LAKeyGeneral key, string fingerprint, string envelope, DateTime signedAt, DateTime expires,
+            string proxyId = null)
         {
             using (var connection = OpenCache())
-            using (var command = CacheCommand(connection, key, fingerprint))
+            using (var command = CacheCommand(connection, key, proxyId ?? TokenCacheId(fingerprint)))
             {
+                var now = DateTimeOffset.UtcNow;
+                if (now >= nextCacheCleanup)
+                    PruneExpiredSnapshots(connection, null, now);
+
                 command.CommandText = @"INSERT INTO online_mldsa_licenses_by_token
                     (publisher_key_id,product_id,license_key,token_id,envelope,token_binding,signed_at,expires_at)
                     VALUES ($publisher,$product,$key,$token,$envelope,$binding,$signed,$expires)
@@ -250,10 +291,9 @@ namespace LicenseServer
                     WHERE online_mldsa_licenses_by_token.signed_at <= excluded.signed_at;";
                 command.Parameters.AddWithValue("$envelope", envelope);
                 command.Parameters.AddWithValue("$binding", BindSnapshot(fingerprint, envelope));
-                command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(license.SignDate));
-                var expires = license.LicenseKey.Expires;
-                if ((expires - license.SignDate).TotalDays > cacheDays)
-                    expires = license.SignDate.AddDays(cacheDays);
+                command.Parameters.AddWithValue("$signed", Helpers.ToUnixTimestamp(signedAt));
+                if ((expires - signedAt).TotalDays > cacheDays)
+                    expires = signedAt.AddDays(cacheDays);
                 command.Parameters.AddWithValue("$expires", Helpers.ToUnixTimestamp(expires));
                 if (command.ExecuteNonQuery() != 1)
                     throw new InvalidDataException("The hosted license was superseded.");
@@ -264,7 +304,7 @@ namespace LicenseServer
         {
             using (var connection = OpenCache())
             using (var transaction = connection.BeginTransaction())
-            using (var command = CacheCommand(connection, key, fingerprint))
+            using (var command = CacheCommand(connection, key, TokenCacheId(fingerprint)))
             {
                 command.Transaction = transaction;
                 command.CommandText = @"SELECT envelope FROM online_mldsa_licenses_by_token
@@ -284,30 +324,47 @@ namespace LicenseServer
 
         private LAResult ReadSnapshot(LAKeyGeneral key, string fingerprint, DateTimeOffset now)
         {
-#if NET10_0_OR_GREATER
+            var envelope = ReadBoundEnvelope(key, fingerprint, now);
+            if (envelope == null) return null;
+
+            try { return VerifySnapshot(envelope, key, now); }
+            catch (Exception ex) when (IsReadFailure(ex)) { return null; }
+        }
+
+        private string ReadBoundEnvelope(LAKeyGeneral key, string fingerprint, DateTimeOffset now, string proxyId = null)
+        {
             using (var connection = OpenCache())
-            using (var command = CacheCommand(connection, key, fingerprint))
+            using (var command = CacheCommand(connection, key, proxyId ?? TokenCacheId(fingerprint)))
             {
                 command.CommandText = @"SELECT envelope,token_binding FROM online_mldsa_licenses_by_token
                     WHERE publisher_key_id=$publisher AND product_id=$product AND license_key=$key
-                    AND token_id IN ($token,'') AND typeof(envelope) = 'text' AND length(envelope) <= $limit
+                    AND (token_id=$token OR ($legacy AND token_id='')) AND expires_at > $now
+                    AND typeof(envelope) = 'text' AND length(envelope) <= $limit
                     AND typeof(token_binding) = 'blob' AND length(token_binding) = 32 ORDER BY token_id DESC;";
                 command.Parameters.AddWithValue("$limit", LocalLicenseFiles.MaxFileBytes);
+                command.Parameters.AddWithValue("$legacy", proxyId == null);
+                command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
                 using (var reader = command.ExecuteReader())
                 {
                     if (!reader.Read()) return null;
 
                     var envelope = reader.GetString(0);
-                    if (!CryptographicOperations.FixedTimeEquals((byte[])reader.GetValue(1), BindSnapshot(fingerprint, envelope)))
+                    var stored = (byte[])reader.GetValue(1);
+                    var expected = BindSnapshot(fingerprint, envelope);
+#if NETFRAMEWORK
+                    // Both values are 32 bytes. .NET Framework lacks CryptographicOperations.
+                    int difference = 0;
+                    for (int i = 0; i < expected.Length; i++)
+                        difference |= stored[i] ^ expected[i];
+                    if (difference != 0) return null;
+#else
+                    if (!CryptographicOperations.FixedTimeEquals(stored, expected))
                         return null;
+#endif
 
-                    try { return VerifySnapshot(envelope, key, now); }
-                    catch (Exception ex) when (IsReadFailure(ex)) { return null; }
+                    return envelope;
                 }
             }
-#else
-            return null;
-#endif
         }
 
         private static byte[] BindSnapshot(string fingerprint, string envelope)
@@ -371,11 +428,24 @@ namespace LicenseServer
             if (error.Response != null)
                 return false;
 
-#if NET10_0_OR_GREATER
-            // HttpWebRequest on .NET can wrap refused connections and DNS errors in UnknownError.
+#if NET5_0_OR_GREATER
+            // HttpWebRequest wraps some connection failures in UnknownError. On .NET 5
+            // and 6 only the underlying socket tells us why the connection failed.
             if (error.Status == WebExceptionStatus.UnknownError && error.InnerException is HttpRequestException requestError)
-                return requestError.HttpRequestError == HttpRequestError.ConnectionError ||
-                    requestError.HttpRequestError == HttpRequestError.NameResolutionError;
+            {
+#if NET10_0_OR_GREATER
+                if (requestError.HttpRequestError != HttpRequestError.Unknown)
+                    return requestError.HttpRequestError == HttpRequestError.ConnectionError ||
+                        requestError.HttpRequestError == HttpRequestError.NameResolutionError;
+#endif
+                if (requestError.InnerException is SocketException socket)
+                {
+                    return socket.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset or
+                        SocketError.ConnectionAborted or SocketError.TimedOut or SocketError.NetworkDown or
+                        SocketError.NetworkUnreachable or SocketError.HostDown or SocketError.HostUnreachable or
+                        SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoData;
+                }
+            }
 #endif
             return error.Status == WebExceptionStatus.Timeout || error.Status == WebExceptionStatus.ConnectFailure ||
                 error.Status == WebExceptionStatus.NameResolutionFailure || error.Status == WebExceptionStatus.ConnectionClosed ||

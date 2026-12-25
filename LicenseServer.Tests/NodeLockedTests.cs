@@ -68,6 +68,36 @@ namespace LicenseServer.Tests
         private NodeLockedAssignments Open(params LAResult[] files) => new NodeLockedAssignments(DatabasePath, policy, files, errors);
         private long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+        [Theory]
+        [InlineData(true, 60, 30)]
+        [InlineData(true, 7, 7)]
+        [InlineData(false, 60, 60)]
+        public void OfflineEnvironmentOverridesRespectTheSignedFileAgeAndLegacyMode(bool enforceOffline,
+            int requestedDays, int expectedDays)
+        {
+            const string days = "cryptolens_cachelength";
+            const string offline = "cryptolens_offlinemode";
+            var oldDays = Environment.GetEnvironmentVariable(days);
+            var oldMode = Environment.GetEnvironmentVariable(offline);
+
+            try
+            {
+                policy.EnforceOffline = enforceOffline;
+                policy.OfflineMode = true;
+                Environment.SetEnvironmentVariable(days, requestedDays.ToString());
+                Environment.SetEnvironmentVariable(offline, "false");
+
+                var config = Helpers.ReadFromEnvironmentVariables(policy);
+                Assert.Equal(expectedDays, config.CacheLength);
+                Assert.Equal(enforceOffline, config.OfflineMode);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(days, oldDays);
+                Environment.SetEnvironmentVariable(offline, oldMode);
+            }
+        }
+
         [Fact]
         public void SameLocalAssignmentSupportsLegacyRsaAndMlDsaClients()
         {
@@ -535,12 +565,14 @@ namespace LicenseServer.Tests
         {
             Assert.False(policy.AllowOfflineFeatureEvents);
             policy.AllowOfflineFeatureEvents = true;
+            policy.EnforceOffline = true;
             policy.OnlineMlDsaPublisherKey = "fixture-publisher-key";
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
             Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
             var reader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
-            Assert.Equal(18, reader.ReadArrayHeader());
+            Assert.Equal(19, reader.ReadArrayHeader());
+            Assert.True(ReadSignedConfiguration(current).EnforceOffline);
             Assert.Equal("fixture-publisher-key", ReadSignedConfiguration(current).OnlineMlDsaPublisherKey);
 
             LicenseServerConfiguration ReadEarlierContract(int fieldCount)
@@ -560,6 +592,7 @@ namespace LicenseServer.Tests
                 return ReadSignedConfiguration(earlier);
             }
 
+            Assert.False(ReadEarlierContract(18).EnforceOffline);
             Assert.Null(ReadEarlierContract(17).OnlineMlDsaPublisherKey);
 
             var beforeMlDsa = ReadEarlierContract(15);
@@ -575,6 +608,7 @@ namespace LicenseServer.Tests
             Assert.True(beforeFeatureEvents.AllowLocalNodeLockedActivations);
 
             var original = ReadEarlierContract(11);
+            Assert.False(original.EnforceOffline);
             Assert.False(original.AllowOfflineFeatureEvents);
             Assert.False(original.AllowLocalNodeLockedActivations);
             Assert.Null(original.ReassignmentCooldownDays);
@@ -819,6 +853,39 @@ namespace LicenseServer.Tests
 
         private LocalLicenseFiles FileStore(Dictionary<LAKey, LAResult> cache, NodeLockedAssignments assignments = null) =>
             new LocalLicenseFiles(DatabasePath, cache, assignments, policy.RSAPublicKey, policy.CacheLength, policy.ValidUntil);
+
+        [Fact]
+        public void EmptyLicensesPageExplainsHowToUploadOnlyWhenImportsAreSupported()
+        {
+            var cache = new Dictionary<LAKey, LAResult>();
+            var files = FileStore(cache);
+            const string variable = "LICENSE_SERVER_ADMIN_PASSWORD";
+            var previous = Environment.GetEnvironmentVariable(variable);
+
+            try
+            {
+                Environment.SetEnvironmentVariable(variable, null);
+                var disabled = ServerPages.LicenseList(cache.Values, errors, localFiles: files, floating: floating);
+                Assert.Contains(variable, disabled.Value);
+                Assert.DoesNotContain("Import License File", disabled.Value);
+
+                Environment.SetEnvironmentVariable(variable, Guid.NewGuid().ToString());
+                var enabled = ServerPages.LicenseList(cache.Values, errors, localFiles: files, floating: floating);
+                Assert.Contains("Import License File", enabled.Value);
+                Assert.Contains("activation folder", enabled.Value);
+                Assert.DoesNotContain(variable, enabled.Value);
+
+                var expired = new LocalLicenseFiles(DatabasePath, cache, null, policy.RSAPublicKey, 10, DateTimeOffset.UtcNow.AddDays(-1));
+                Assert.DoesNotContain("Import License File",
+                    ServerPages.LicenseList(cache.Values, errors, localFiles: expired, floating: floating).Value);
+                Assert.DoesNotContain("Import License File",
+                    ServerPages.LicenseList(cache.Values, errors, floating: floating).Value);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+            }
+        }
 
         [Fact]
         public void UploadRetainsOriginalAndAssignmentsAcrossReplacementRemovalAndRestart()

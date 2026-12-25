@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
 using Newtonsoft.Json.Linq;
@@ -142,14 +143,15 @@ namespace LicenseServer.Tests
             }
 
             var seen = new List<(string Path, string Body)>();
+            using var stopping = new CancellationTokenSource();
             async Task ServeUpstream()
             {
-                while (upstream.IsListening)
+                while (!stopping.IsCancellationRequested)
                 {
                     HttpListenerContext context;
                     try { context = await upstream.GetContextAsync(); }
-                    catch (HttpListenerException) when (!upstream.IsListening) { break; }
-                    catch (ObjectDisposedException) when (!upstream.IsListening) { break; }
+                    catch (HttpListenerException) when (stopping.IsCancellationRequested) { break; }
+                    catch (ObjectDisposedException) when (stopping.IsCancellationRequested) { break; }
                     using var reader = new StreamReader(context.Request.InputStream);
                     var route = context.Request.Url.PathAndQuery;
                     seen.Add((route, await reader.ReadToEndAsync()));
@@ -209,6 +211,8 @@ namespace LicenseServer.Tests
                 Program.attemptToRefresh = oldRefresh;
                 policySetting.SetValue(null, oldExpiry);
                 logSetting.SetValue(null, oldLog);
+                // Stop can abort a pending accept before IsListening changes on Windows.
+                stopping.Cancel();
                 upstream.Stop();
                 await serving.WaitAsync(TimeSpan.FromSeconds(10));
             }

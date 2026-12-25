@@ -140,7 +140,7 @@ namespace LicenseServer
                 Field("Offline Feature Events", !Program.attemptToRefresh && Program.OfflineFeatureEventsUntil > DateTimeOffset.UtcNow ? "Enabled" : "Disabled"),
                 Field("Local Floating Licensing", floating == null ? "Disabled" : "Enabled"),
                 Field("Local Node-Locked Assignments", named == null ? "Disabled" : "Enabled"),
-                Field("Cache Length", cacheLength),
+                Field(Program.CacheLengthLabel, cacheLength),
                 Field("Log Retention", retention));
 
             if (signedExpiry.HasValue)

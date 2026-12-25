@@ -12,6 +12,11 @@ esac
 command -v python3 >/dev/null || { echo "Install Python 3 to read the license server's JSON responses." >&2; exit 1; }
 base=${LICENSE_SERVER_URL:-http://localhost:8080}
 base=${base%/}
+case "${LICENSE_FORMAT:-RSA}" in
+    RSA) signing='Sign=true&SignMethod=1' ;;
+    MLDsaV1) signing='LicenseFormat=MLDsaV1' ;;
+    *) echo "Use LICENSE_FORMAT=RSA or LICENSE_FORMAT=MLDsaV1." >&2; exit 2 ;;
+esac
 http=(curl --silent --show-error --connect-timeout 5 --max-time 30)
 overview=$("${http[@]}" --fail "$base/")
 if [[ $overview != *"<dt>$setting</dt><dd>Enabled</dd>"* ]]; then
@@ -26,12 +31,14 @@ license=(--data-urlencode "ProductId=$PRODUCT_ID" --data-urlencode "Key=$LICENSE
 key_request() {
     local method=$1 reply
     shift
-    reply=$("${http[@]}" --fail "${license[@]}" --data 'SignMethod=1' "$@" "$base/api/key/$method")
+    local format=()
+    if [[ $method == Activate ]]; then format=(--data "$signing"); fi
+    reply=$("${http[@]}" --fail "${license[@]}" "${format[@]}" "$@" "$base/api/key/$method")
     # Licensing errors can also have HTTP status 200.
     python3 -c 'import json, sys
 reply = json.load(sys.stdin)
-if reply.get("Result") != 0:
-    sys.exit(reply.get("Message") or "License request failed.")' <<< "$reply"
+if reply.get("Result", reply.get("result")) != 0:
+    sys.exit(reply.get("Message") or reply.get("message") or "License request failed.")' <<< "$reply"
 }
 
 if [[ $mode == floating ]]; then
@@ -58,7 +65,7 @@ else
     case "$status" in
         303) ;;
         403) echo "Assignment denied. Check the administrator password and server settings." >&2; exit 1 ;;
-        409) echo "Assignment declined. Check the license, available seats, and reassignment policy on $base/licenses." >&2; exit 1 ;;
+        409) echo "Assignment declined. Check the license limit and reassignment delay on $base/licenses." >&2; exit 1 ;;
         *) echo "Unexpected HTTP status $status from the assignment form." >&2; exit 1 ;;
     esac
     if [[ $action == release ]]; then

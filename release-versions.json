@@ -1,6 +1,10 @@
 {
   "releases": [
     {
+      "version": "2.14.0-rc.4.2026-12-24",
+      "description": "The online reverse proxy can reuse verified ML-DSA responses during temporary outages, including after a restart. Set the cache length to zero to require an online check every time. Local licensing and offline files still require at least one day."
+    },
+    {
       "version": "2.14.0-rc.3.2026-12-16",
       "description": "Adds ML-DSA-44 license verification and local signing to the .NET 10 License Server. Supports mixed RSA and ML-DSA deployments and ML-DSA-only online and offline configurations. Official builds include the Devolens configuration issuer public key."
     },

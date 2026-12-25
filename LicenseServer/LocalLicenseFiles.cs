@@ -28,6 +28,30 @@ namespace LicenseServer
         internal bool Manages(LAKeyGeneral key) => managed.Contains(key);
         internal bool IsUploaded(LAKeyGeneral key) => stored.ContainsKey(key) && !folders.ContainsKey(key);
         internal bool CanUseUpload(LAResult file) => CanImport && (DateTime.UtcNow - file.SignDate).TotalDays < cacheDays;
+
+        internal bool CanReturnPublisherResponse(LAResult file, APIMethod method, string machineCode, DateTimeOffset now)
+        {
+            if (!(configurationExpiry > now) || file?.PublisherVerified != true ||
+                file.LicenseKey == null || string.IsNullOrEmpty(file.Response))
+                return false;
+
+            if (offlineTrust != null && (!offlineTrust.VerificationOnly || file.OfflinePublisherPayload == null))
+                return false;
+
+            var age = now.UtcDateTime - file.SignDate;
+            if (age < TimeSpan.Zero || age.TotalDays >= cacheDays)
+                return false;
+
+            // GetKey is a status lookup. Only Activate grants use on a listed device.
+            if (method == APIMethod.GetKey)
+                return true;
+
+            var license = file.LicenseKey;
+            return method == APIMethod.Activate && !license.Block && license.Expires > now.UtcDateTime &&
+                NodeLockedAssignments.ValidId(machineCode) &&
+                license.ActivatedMachines?.Any(device => device?.Mid == machineCode) == true;
+        }
+
         internal string StoredName(LAKeyGeneral key) => stored[key];
         internal static LAKeyGeneral Identity(LAKey key) => new LAKeyGeneral { ProductId = key.ProductId, Key = key.Key };
 

@@ -50,7 +50,18 @@ namespace LicenseServer
 
             if (!content.HasElements)
             {
-                content.Add(Panel(null, new XElement("p", "No licenses are loaded on this server.")));
+                var message = new XElement("p", "No licenses are loaded on this server.");
+                if (localFiles?.CanImport == true && (!Program.attemptToRefresh || named != null || floating != null))
+                {
+                    if (string.IsNullOrWhiteSpace(AdminPassword))
+                        message.Add(" To enable uploads, set ", new XElement("code", "LICENSE_SERVER_ADMIN_PASSWORD"),
+                            " in the server environment and restart the server.");
+                    else
+                        message.Add(" Select ", new XElement("strong", "Import License File"),
+                            " to upload a signed .skm file. You can also load files from a configured activation folder at startup.");
+                }
+
+                content.Add(Panel(null, message));
             }
 
             if (localFiles != null && localFiles.Unavailable.Count > 0)

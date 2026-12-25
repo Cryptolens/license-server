@@ -27,6 +27,13 @@ namespace LicenseServer
 {
     public class Helpers
     {
+        internal static int ParseSignMethod(string value)
+        {
+            if (value == "StringSign") return 1;
+
+            return int.TryParse(value, out var method) ? method : 0;
+        }
+
         public static string ProcessActivateRequest(byte[] stream, Dictionary<LAKey, LAResult> licenseCache, int cacheLength, HttpWebRequest newRequest, HttpListenerContext context, ConcurrentDictionary<LAKey, string> keysToUpdate, bool attemptToRefresh, bool localFloatingServer, FloatingLeaseStore floatingLeases, APIMethod method = APIMethod.Unknown)
         {
             return ProcessActivateRequest(stream, licenseCache, cacheLength, newRequest, context, keysToUpdate, attemptToRefresh,
@@ -40,13 +47,7 @@ namespace LicenseServer
 
             int productId = -1;
             int.TryParse(nvc.Get("ProductId"), out productId);
-            int signMethod = -1;
-            int.TryParse(nvc.Get("SignMethod"), out signMethod);
-
-            if(nvc.Get("SignMethod") == "StringSign")
-            {
-                signMethod = 1;
-            }
+            int signMethod = ParseSignMethod(nvc.Get("SignMethod"));
 
             var licenseKey = nvc.Get("Key");
             var machineCode = nvc.Get("MachineCode");
@@ -78,17 +79,60 @@ namespace LicenseServer
             var managedFile = Program.LocalFiles?.Manages(identity) == true;
             var onlineTrust = attemptToRefresh ? Program.OnlineTrust : null;
             var requestedFormat = nvc.Get("LicenseFormat");
+            if (Program.LocalOnly && !localFloatingServer && named == null)
+            {
+                if (Program.OfflineTrust != null)
+                {
+                    if (!string.Equals(requestedFormat, LocalSigningPolicy.Format, StringComparison.Ordinal))
+                    {
+                        Reply(ErrorResponse("Offline ML-DSA verification requires LicenseFormat=MLDsaV1."));
+                        return null;
+                    }
+
+                    // ML-DSA imports always use the platform-independent cache slot.
+                    lookup.SignMethod = 1;
+                }
+                else if (!string.IsNullOrEmpty(requestedFormat) || !Program.LocalSigning.RsaEnabled)
+                {
+                    Reply(ErrorResponse("This offline configuration requires RSA verification."));
+                    return null;
+                }
+
+                var interval = nvc.Get("FloatingTimeInterval");
+                if (!string.IsNullOrEmpty(interval) && (!int.TryParse(interval, out var seconds) || seconds != 0))
+                {
+                    Reply(ErrorResponse("Offline verification cannot issue floating licenses."));
+                    return null;
+                }
+
+                if (!managedFile || !licenseCache.TryGetValue(lookup, out var file) ||
+                    !Program.LocalFiles.CanReturnPublisherResponse(file, method, machineCode, DateTimeOffset.UtcNow))
+                {
+                    Reply(ErrorResponse("Import a current signed license file. Activation requires an active license listing this device."));
+                    return null;
+                }
+
+                activity.File = file;
+                ReplyFromCache(file.Response);
+                return null;
+            }
+
             bool localFloatingRequest = localFloatingServer && (method == APIMethod.GetKey || floatingTimeInterval > 0);
             if (onlineTrust != null && !managedFile && named == null && !localFloatingRequest &&
                 string.Equals(requestedFormat, LocalSigningPolicy.Format, StringComparison.Ordinal))
             {
-                activity.Source = "forwarded";
-                Reply(onlineTrust.Relay(newRequest, stream, identity));
+                var response = onlineTrust.Relay(newRequest, stream, nvc, identity, out var fromCache);
+                activity.Source = fromCache ? "local" : "forwarded";
+                if (fromCache)
+                    ReplyFromCache(response);
+                else
+                    Reply(response);
+
                 return null;
             }
 
             var signingError = Program.LocalSigning.ValidateRequest(requestedFormat, out var useMlDsa);
-            if (signingError == null && (useMlDsa || Program.OfflineTrust != null) &&
+            if (signingError == null && (useMlDsa || Program.LocalOnly) &&
                 ((named == null && !localFloatingRequest) ||
                     (method == APIMethod.Activate && floatingTimeInterval > 0 && !localFloatingServer)))
             {
@@ -112,6 +156,12 @@ namespace LicenseServer
             var key = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = signMethod };
 
             var keyAlt = new LAKey { Key = licenseKey, ProductId = productId, SignMethod = Math.Abs(signMethod-1) };
+
+            if (Program.LocalOnly && !managedFile)
+            {
+                Reply(ErrorResponse("This license is not loaded. Import its signed license file on this server."));
+                return null;
+            }
 
             if (managedFile)
             {
@@ -197,9 +247,9 @@ namespace LicenseServer
 
                 if(Program.ConfigurationExpires != null && Program.ConfigurationExpires < DateTimeOffset.UtcNow)
                 {
-                    var error = JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "License server error: The configuration has expired. Please contact the vendor to receive a new version of the license server to continue to use floating licenses offline." });
-                    Reply(error);
-                    return $"The configuration has expired. Please contact the vendor to receive a new version of the license server to continue to use floating licenses offline.";
+                    const string message = "The License Server configuration has expired. Ask the software publisher for a new configuration.";
+                    Reply(ErrorResponse(message));
+                    return message;
                 }
 
                 //floating license
@@ -219,10 +269,11 @@ namespace LicenseServer
                     return message;
                 }
 
-                if (Program.OfflineTrust != null && (result.OfflinePublisherPayload == null ||
+                if (Program.LocalOnly && (!result.PublisherVerified || !result.HasSignedAssignmentFields ||
+                    (Program.OfflineTrust != null && result.OfflinePublisherPayload == null) ||
                     result.LicenseKey.Block || result.LicenseKey.Expires <= DateTime.UtcNow))
                 {
-                    const string message = "A current, unblocked ML-DSA entitlement is required.";
+                    const string message = "A current, unblocked license with a signed device list and machine limit is required.";
                     Reply(ErrorResponse(message));
                     return message;
                 }
@@ -292,7 +343,8 @@ namespace LicenseServer
                     Reply(ErrorResponse("The loaded license file does not authorize this request or signing format."));
                 return null;
             }
-            else if (licenseCache.TryGetValue(key, out result) && (method == APIMethod.GetKey || result?.LicenseKey?.ActivatedMachines.Any(x=> x.Mid == machineCode) == true) && cacheLength > 0)
+            else if (Program.RsaProxy == null && licenseCache.TryGetValue(key, out result) &&
+                (method == APIMethod.GetKey || result?.LicenseKey?.ActivatedMachines?.Any(x => x.Mid == machineCode) == true) && cacheLength > 0)
             {
                 TimeSpan ts = DateTime.UtcNow - result.SignDate;
                 if (ts.Days >= cacheLength || attemptToRefresh)
@@ -366,6 +418,29 @@ namespace LicenseServer
 
                 try
                 {
+                    if (Program.RsaProxy != null)
+                    {
+                        activity.Source = "forwarded";
+                        var response = Program.RsaProxy.Relay(newRequest, stream, nvc, identity, out var fromCache,
+                            () => Encoding.UTF8.GetString(FetchUpstream(stream, newRequest, context)),
+                            (verifiedKey, verified) =>
+                            {
+                                // Keep the latest license visible on the admin page. Only the
+                                // request-specific SQLite entry can answer an outage request.
+                                licenseCache[verifiedKey] = verified;
+                                if (method == APIMethod.Activate) activity.ObserveForwardedActivation(verified);
+                            });
+                        if (fromCache)
+                        {
+                            activity.Source = "local";
+                            ReplyFromCache(response);
+                        }
+                        else
+                            Reply(response);
+
+                        return null;
+                    }
+
                     result.Response = ForwardRequest(stream, newRequest, context, activity);
                 }
                 catch (WebException ex)
@@ -383,13 +458,13 @@ namespace LicenseServer
                     }
                     catch (Exception ex2)
                     {
-                        Reply(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }));
+                        Reply(ErrorResponse("Could not reach Devolens (api.cryptolens.io:443)."));
                         return $"Could not contact the server (api.cryptolens.io:443) for license '{licenseKey}' and machine code '{machineCode}'. Error message {ex2?.Message} and stack trace {ex2?.StackTrace}";
                     }
                 }
                 catch (Exception ex)
                 {
-                    Reply(JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = "Could not contact the central sever (api.cryptolens.io:443)." }));
+                    Reply(ErrorResponse("Could not reach Devolens (api.cryptolens.io:443)."));
                     return $"Could not contact the server (api.cryptolens.io:443) for license '{licenseKey}' and machine code '{machineCode}'. Error message {ex?.Message} and stack trace {ex?.StackTrace}";
                 }
 
@@ -445,8 +520,7 @@ namespace LicenseServer
             List<ActivationData> activations, Func<string, string> mlDsaSigner = null)
         {
             var machines = activations ?? new List<ActivationData> { activation };
-            return SignLocalResponse(result, machines.Select(FloatingResponseDevice).ToList(), Program.RSAServerKey,
-                preservePublisherFields: mlDsaSigner != null, mlDsaSigner: mlDsaSigner);
+            return SignLocalResponse(result, machines.Select(FloatingResponseDevice).ToList(), Program.RSAServerKey, mlDsaSigner);
         }
 
         internal static ActivationDataPIV3 FloatingResponseDevice(ActivationData device) => new ActivationDataPIV3
@@ -459,24 +533,24 @@ namespace LicenseServer
             JsonConvert.SerializeObject(new BasicResult { Result = ResultType.Error, Message = message });
 
         internal static string SignLocalResponse(LAResult result, List<ActivationDataPIV3> machines, string signingKey,
-            bool preservePublisherFields = false, Func<string, string> mlDsaSigner = null)
+            Func<string, string> mlDsaSigner = null)
         {
             var verifiedPayload = result.OfflinePublisherPayload ?? result.OnlinePublisherPayload;
-            if (verifiedPayload != null || (preservePublisherFields && result.LicenseKey.RawResponse != null))
+            if (verifiedPayload != null || result.LicenseKey.RawResponse != null)
             {
                 var publisherJson = verifiedPayload ??
                     Encoding.UTF8.GetString(Convert.FromBase64String(result.LicenseKey.RawResponse.LicenseKey));
-                var payload = mlDsaSigner == null && verifiedPayload == null
-                    ? Newtonsoft.Json.Linq.JObject.Parse(publisherJson)
-                    : JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(publisherJson,
-                        new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
-                payload.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase).Replace(Newtonsoft.Json.Linq.JArray.FromObject(machines));
-                payload.GetValue("SignDate", StringComparison.OrdinalIgnoreCase).Replace(ToUnixTimestamp(DateTime.UtcNow));
+                var payload = JsonConvert.DeserializeObject<JObject>(publisherJson,
+                    new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
+                var devices = payload.Property("ActivatedMachines", StringComparison.OrdinalIgnoreCase);
+                payload[devices?.Name ?? "ActivatedMachines"] = JArray.FromObject(machines);
+                var signDate = payload.Property("SignDate", StringComparison.OrdinalIgnoreCase);
+                payload[signDate?.Name ?? "SignDate"] = ToUnixTimestamp(DateTime.UtcNow);
                 return SignLocalPayload(payload.ToString(Formatting.None));
             }
 
             var licenseKeyToReturn = new LicenseKeyPI { ActivatedMachines = machines };
-            if (preservePublisherFields) licenseKeyToReturn.AllowedMachines = result.LicenseKey.AllowedMachines;
+            licenseKeyToReturn.AllowedMachines = result.LicenseKey.AllowedMachines;
             licenseKeyToReturn.Block = result.LicenseKey.Block;
             licenseKeyToReturn.Created = ToUnixTimestamp(result.LicenseKey.Created);
             licenseKeyToReturn.Expires = ToUnixTimestamp(result.LicenseKey.Expires);
@@ -572,7 +646,7 @@ namespace LicenseServer
             }
             else
             {
-                if (Program.OfflineTrust != null)
+                if (Program.LocalOnly)
                 {
                     const string message = "Only local floating leases can be deactivated by this offline API.";
                     ReturnResponse(ErrorResponse(message), context, activity);
@@ -686,8 +760,32 @@ namespace LicenseServer
                     // SignMethod = 1
 
                     var licenseBytes = Convert.FromBase64String(response.LicenseKey);
+                    // Verify the exact bytes before projecting them. The legacy SDK's second
+                    // projection throws when a signed license has ActivatedMachines: null.
+                    if (!string.IsNullOrEmpty(publisherKey))
+                    {
+                        using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048))
+                        {
+                            rsa.FromXmlString(publisherKey);
+                            if (response.Result != ResultType.Success || string.IsNullOrEmpty(response.Signature) ||
+                                !rsa.VerifyData(licenseBytes, Convert.FromBase64String(response.Signature),
+                                    System.Security.Cryptography.HashAlgorithmName.SHA256,
+                                    System.Security.Cryptography.RSASignaturePadding.Pkcs1))
+                            {
+                                errorMessage = "The signature check failed or the signed file is too old.";
+                                return false;
+                            }
+                        }
+                    }
+
                     publisherPayload = Encoding.UTF8.GetString(licenseBytes);
-                    var licenseKey = JsonConvert.DeserializeObject<LicenseKeyPI>(publisherPayload).ToLicenseKey();
+                    var projection = JsonConvert.DeserializeObject<LicenseKeyPI>(publisherPayload);
+                    // Restricted hosted responses may contain [null]. Only normalize the
+                    // display projection. Imported files still require valid device entries.
+                    if (fileName == null)
+                        projection.ActivatedMachines?.RemoveAll(device => device == null);
+
+                    var licenseKey = projection.ToLicenseKey();
                     licenseKey.RawResponse = response;
 
                     key = new LAKey { Key = licenseKey.Key, ProductId = licenseKey.ProductId, SignMethod = 1 };
@@ -723,23 +821,25 @@ namespace LicenseServer
                     return false;
                 }
 
-                if (!string.IsNullOrEmpty(publisherKey) && !result.LicenseKey.HasValidSignature(publisherKey, cacheDays).IsValid())
+                if (!string.IsNullOrEmpty(publisherKey) &&
+                    ((DateTime.UtcNow - result.SignDate).TotalDays >= cacheDays ||
+                    (key.SignMethod == 0 && !result.LicenseKey.HasValidSignature(publisherKey, cacheDays).IsValid())))
                 {
                     errorMessage = "The signature check failed or the signed file is too old.";
                     return false; 
                 }
 
                 result.ActivationFileName = fileName;
-                var fields = Newtonsoft.Json.Linq.JObject.Parse(publisherPayload);
+                var fields = OfflinePackage.Parse(publisherPayload);
                 var machineLimit = fields.GetValue("MaxNoOfMachines", StringComparison.OrdinalIgnoreCase);
                 var devices = fields.GetValue("ActivatedMachines", StringComparison.OrdinalIgnoreCase);
                 result.PublisherVerified = !string.IsNullOrEmpty(publisherKey) && (key.SignMethod == 1 || result.LicenseKey.RawResponse == null);
                 result.SignedMachineLimit = result.PublisherVerified && result.LicenseKey.MaxNoOfMachines >= 0
                     && machineLimit?.Type == Newtonsoft.Json.Linq.JTokenType.Integer
                     ? (int?)result.LicenseKey.MaxNoOfMachines : null;
-                result.HasSignedDeviceList = result.PublisherVerified && devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array;
+                result.HasSignedDeviceList = result.PublisherVerified && devices is JArray list && list.All(device => device is JObject);
                 result.HasSignedAssignmentFields = result.SignedMachineLimit.HasValue
-                    && (devices?.Type == Newtonsoft.Json.Linq.JTokenType.Array || devices?.Type == Newtonsoft.Json.Linq.JTokenType.Null);
+                    && (result.HasSignedDeviceList || devices?.Type == JTokenType.Null);
                 if (result.PublisherVerified)
                     result.ResetRules = CounterResets.ReadRules(result.LicenseKey.DataObjects);
 
@@ -808,7 +908,7 @@ namespace LicenseServer
 
         internal static string ForwardRequest(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context, ActivityEvent activity)
         {
-            if (Program.OfflineTrust != null)
+            if (Program.LocalOnly)
             {
                 var error = ErrorResponse("Upstream requests are unavailable in the signed offline configuration.");
                 ReturnResponse(error, context, activity);
@@ -817,7 +917,15 @@ namespace LicenseServer
 
             if (activity != null) activity.Source = "forwarded";
 
-            byte[] output;
+            var output = FetchUpstream(originalStream, newRequest, context);
+            return WriteForwardedResponse(output, context, activity);
+        }
+
+        private static byte[] FetchUpstream(byte[] originalStream, HttpWebRequest newRequest, HttpListenerContext context)
+        {
+            if (Program.LocalOnly)
+                throw new InvalidOperationException("The signed configuration requires offline operation.");
+
             var origin = newRequest.RequestUri;
             for (int redirects = 0; ; redirects++)
             {
@@ -832,8 +940,7 @@ namespace LicenseServer
                     int status = (int)upstream.StatusCode;
                     if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
                     {
-                        using (var body = upstream.GetResponseStream()) output = ReadToByteArray(body);
-                        break;
+                        using (var body = upstream.GetResponseStream()) return ReadToByteArray(body);
                     }
 
                     var location = upstream.Headers[HttpResponseHeader.Location];
@@ -841,10 +948,7 @@ namespace LicenseServer
                         !Uri.TryCreate(newRequest.RequestUri, location, out var next) || !SameOrigin(origin, next))
                     {
                         context.Response.StatusCode = (int)HttpStatusCode.BadGateway;
-                        var error = ErrorResponse("The upstream returned an unsupported redirect.");
-                        Program.Activity?.TryRecord(activity, KeyLogStates.Error);
-                        ReturnResponse(error, context);
-                        return error;
+                        return Encoding.UTF8.GetBytes(ErrorResponse("The upstream returned an unsupported redirect."));
                     }
 
                     var redirected = CreateUpstreamRequest(origin, next);
@@ -855,11 +959,27 @@ namespace LicenseServer
                     newRequest = redirected;
                 }
             }
+        }
 
+        // A redirect rejected by the relay is a gateway error, not a publisher denial.
+        private static short ResponseState(HttpListenerContext context, string response) =>
+            context.Response.StatusCode == (int)HttpStatusCode.BadGateway
+                ? KeyLogStates.Error : ActivityLog.ResponseState(response);
+
+        private static string WriteForwardedResponse(byte[] output, HttpListenerContext context, ActivityEvent activity)
+        {
             var response = Encoding.UTF8.GetString(output);
             if (activity != null)
             {
-                var state = ActivityLog.ResponseState(response);
+                var state = ResponseState(context, response);
+                if (activity.Operation == nameof(APIMethod.Deactivate) && state == KeyLogStates.Success)
+                {
+                    Program.OnlineTrust?.InvalidateDeactivatedDevice(activity.License, activity.Device,
+                        activity.SuccessState == KeyLogStates.FloatingReleased);
+                    Program.RsaProxy?.InvalidateDeactivatedDevice(activity.License, activity.Device,
+                        activity.SuccessState == KeyLogStates.FloatingReleased);
+                }
+
                 if (activity.Operation == "Activate" && state == KeyLogStates.Success && !string.IsNullOrEmpty(Program.RSAPublicKey)
                     && TryReadVerifiedResponse(response, out var identity, out var verified)
                     && identity.ProductId == activity.License.ProductId && identity.Key == activity.License.Key)
@@ -875,14 +995,18 @@ namespace LicenseServer
         }
 
         private static bool TryReadVerifiedResponse(string response, out LAKey key, out LAResult file)
+            => TryReadVerifiedResponse(response, Program.RSAPublicKey, Program.cacheLength, out key, out file);
+
+        internal static bool TryReadVerifiedResponse(string response, string publisherKey, int cacheDays,
+            out LAKey key, out LAResult file)
         {
             key = default(LAKey);
             file = null;
             try
             {
-                var payload = Newtonsoft.Json.Linq.JObject.Parse(response).GetValue("LicenseKey", StringComparison.OrdinalIgnoreCase);
+                var payload = OfflinePackage.Parse(response).GetValue("LicenseKey", StringComparison.OrdinalIgnoreCase);
                 var signed = payload?.Type == Newtonsoft.Json.Linq.JTokenType.Object ? payload.ToString(Formatting.None) : response;
-                return TryReadLicenseFile(signed, null, Program.RSAPublicKey, Program.cacheLength, out key, out file, out _)
+                return TryReadLicenseFile(signed, null, publisherKey, cacheDays, out key, out file, out _)
                     && file.PublisherVerified;
             }
             catch (JsonException) { return false; }
@@ -890,7 +1014,9 @@ namespace LicenseServer
 
         internal static void ReturnResponse(string response, HttpListenerContext context, ActivityEvent activity)
         {
-            if (activity != null && !activity.Recorded) Program.Activity?.TryRecord(activity, ActivityLog.ResponseState(response));
+            if (activity != null && !activity.Recorded)
+                Program.Activity?.TryRecord(activity, ResponseState(context, response));
+
             ReturnResponse(response, context);
         }
 
@@ -1116,7 +1242,7 @@ namespace LicenseServer
             }
 
             var offlineMode = false;
-            if (bool.TryParse(Environment.GetEnvironmentVariable("cryptolens_offlinemode"), out offlineMode))
+            if (!lsc.EnforceOffline && bool.TryParse(Environment.GetEnvironmentVariable("cryptolens_offlinemode"), out offlineMode))
             {
                 lsc.OfflineMode = offlineMode;
             }
@@ -1148,7 +1274,9 @@ namespace LicenseServer
             var cacheLength = 0;
             if (int.TryParse(Environment.GetEnvironmentVariable("cryptolens_cachelength"), out cacheLength))
             {
-                lsc.CacheLength = cacheLength;
+                // Folder imports and uploads must honor the same signed file age.
+                // Legacy configurations retain the original environment override.
+                lsc.CacheLength = lsc.EnforceOffline ? Math.Min(lsc.CacheLength, cacheLength) : cacheLength;
             }
 
             if (config == null)

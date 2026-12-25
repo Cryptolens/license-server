@@ -106,7 +106,11 @@ namespace LicenseServer
         public static string RSAServerKey = "";
         internal static int MlDsaPublisherCacheDays { get; private set; }
         internal static OfflinePackage OfflineTrust { get; private set; }
+        internal static bool EnforceOffline { get; private set; }
+        internal static bool LocalOnly => EnforceOffline || OfflineTrust != null;
+        internal static string CacheLengthLabel => LocalOnly ? "Maximum License File Age" : "Cache Length";
         internal static OnlinePublisherTrust OnlineTrust { get; private set; }
+        internal static OnlinePublisherTrust RsaProxy { get; private set; }
         internal static bool MlDsaOnlyOnline { get; private set; }
         internal static LocalSigningPolicy LocalSigning { get; private set; } = new LocalSigningPolicy(true, null);
         public static string RSAPublicKey = "";
@@ -116,7 +120,7 @@ namespace LicenseServer
         internal static DateTimeOffset? OfflineFeatureEventsUntil { get; private set; }
 
         // A configuration can be generated on https://app.cryptolens.io/extensions/licenseserver
-        // More instructions can be found here: https://github.com/Cryptolens/license-server/#floating-licenses-offline
+        // See https://github.com/Cryptolens/license-server/blob/master/docs/deployment.md#configuration-precedence
         public static string ConfigurationFromCryptolens = "";
         static void Main(string[] args)
         {
@@ -140,7 +144,7 @@ namespace LicenseServer
         {
             LicenseFileErrors.Clear();
             var activationSources = new HashSet<string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            Console.WriteLine($"Cryptolens License Server {DisplayVersion}\n");
+            Console.WriteLine($"Devolens License Server {DisplayVersion}\n");
 
             var environmentConfig = Environment.GetEnvironmentVariable("cryptolens_configurationstring");
 
@@ -167,7 +171,9 @@ namespace LicenseServer
             bool requireOnlineMlDsaConfig;
             bool requireMlDsaOnlyOnlineConfig;
             OfflineTrust = null;
+            EnforceOffline = false;
             OnlineTrust = null;
+            RsaProxy = null;
             MlDsaOnlyOnline = false;
             LocalFiles = null;
             try
@@ -249,7 +255,7 @@ namespace LicenseServer
                 if (requireSignedConfig && config == null)
                 {
                     var source = hasConfigFile ? "The signed configuration file" : "The configuration in cryptolens_configurationstring";
-                    FailStartup($"{source} is empty, invalid, or has an invalid signature. Supply the Configuration Data from the License Server page.");
+                    FailStartup($"{source} is empty, invalid, or has an invalid signature. Use the complete configuration string from the License Server page in Devolens.");
                     return;
                 }
 
@@ -268,6 +274,7 @@ namespace LicenseServer
                 else
                 {
                     signedConfiguration = config;
+                    EnforceOffline = config.EnforceOffline;
                     MlDsaOnlyOnline = config.MlDsaOnlyOnline;
                     signedConfigurationExpiry = config.ValidUntil;
                     logRetentionDays = config.LogRetentionDays;
@@ -291,25 +298,34 @@ namespace LicenseServer
 
                 if (config.ValidUntil < DateTimeOffset.UtcNow)
                 {
+                    const string expired = "The signed configuration has expired. Generate a new configuration on the License Server page in Devolens.";
                     if (requireSignedConfig)
                     {
-                        FailStartup("The signed configuration has expired. Generate new Configuration Data on the License Server page.");
+                        FailStartup(expired);
                         return;
                     }
-                    WriteMessage($"Configuration data is outdated. Please contact the vendor to receive a new version of the license server.");
+
+                    WriteMessage(expired);
                     if (runAsService)
                     {
-                        writeError($"Configuration data is outdated. Please contact the vendor to receive a new version of the license server.");
+                        writeError(expired);
                     }
                     return;
                 }
 
                 cacheLength = config.CacheLength;
-                WriteMessage($"Cache length set to {cacheLength}");
+                if (LocalOnly && cacheLength <= 0)
+                {
+                    FailStartup("Offline license files require a maximum age of at least one day.");
+                    return;
+                }
+
+                var ageSetting = $"{CacheLengthLabel} (days) set to {cacheLength}";
+                WriteMessage(ageSetting);
 
                 if (runAsService)
                 {
-                    writeMessage($"Cache length set to {cacheLength}");
+                    writeMessage(ageSetting);
                 }
 
                 port = config.Port;
@@ -320,7 +336,8 @@ namespace LicenseServer
                     writeMessage($"Port set to {port}");
                 }
 
-                attemptToRefresh = !config.OfflineMode;
+                // A signed offline-only export stays local even with environment overrides.
+                attemptToRefresh = !LocalOnly && !config.OfflineMode;
                 WriteMessage($"Offline mode is set to {!attemptToRefresh}");
 
                 if (runAsService)
@@ -497,7 +514,7 @@ namespace LicenseServer
 
                         if (cacheLength > 0)
                         {
-                            Console.WriteLine("\nWould you like the server to work offline? If yes, the server will always try to use cache before contacting Cryptolens [y/N] (default is N):");
+                            Console.WriteLine("\nCheck the cache before contacting Devolens? [y/N] (default is N):");
 
                             if (Console.ReadLine() == "y")
                             {
@@ -529,15 +546,25 @@ namespace LicenseServer
                 }
             }
 
+            var proxy = attemptToRefresh && !localFloatingServer && namedPolicy == null;
             try
             {
                 LocalSigning = OfflineTrust?.CreateSigningPolicy(strictMlDsa)
                     ?? LocalSigningPolicy.FromConfiguration(signedConfiguration, strictMlDsa);
                 MlDsaPublisherCacheDays = Math.Min(cacheLength, signedCacheLength);
+                if (proxy && signedConfiguration != null && !string.IsNullOrWhiteSpace(signedConfiguration.RSAPublicKey))
+                {
+                    RsaProxy = OnlinePublisherTrust.ForRsaProxy(signedConfiguration.RSAPublicKey,
+                        Math.Min(cacheLength, signedCacheLength), signedConfiguration.ValidUntil);
+                }
+
                 if (!string.IsNullOrEmpty(signedConfiguration?.OnlineMlDsaPublisherKey))
                 {
-                    if (OfflineTrust != null || !attemptToRefresh || MlDsaPublisherCacheDays <= 0)
-                        throw new InvalidOperationException("Online ML-DSA refresh requires online mode and a positive cache length.");
+                    if (LocalOnly || !attemptToRefresh || MlDsaPublisherCacheDays < 0)
+                        throw new InvalidOperationException("Online ML-DSA checks require online mode and a nonnegative cache length.");
+
+                    if (!proxy && MlDsaPublisherCacheDays == 0)
+                        throw new InvalidOperationException("Local licensing requires a cache length of at least one day.");
 
                     OnlineTrust = new OnlinePublisherTrust(signedConfiguration.OnlineMlDsaPublisherKey,
                         MlDsaPublisherCacheDays, signedConfiguration.ValidUntil);
@@ -545,7 +572,7 @@ namespace LicenseServer
                 if (LocalSigning.MlDsaEnabled && (!signedConfigurationExpiry.HasValue || cacheLength <= 0 ||
                     signedCacheLength <= 0 || (!localFloatingServer && namedPolicy == null)))
                 {
-                    throw new InvalidOperationException("ML-DSA requires signed configuration, a positive cache length and local floating or named assignments.");
+                    throw new InvalidOperationException("Local ML-DSA signing requires a signed configuration, a positive cache length and floating licenses or assignments.");
                 }
             }
             catch (Exception ex) when (ex is InvalidOperationException || ex is IOException || ex is UnauthorizedAccessException ||
@@ -561,8 +588,10 @@ namespace LicenseServer
             var enableFileManagement = !MlDsaOnlyOnline && signedConfigurationExpiry.HasValue && cacheLength > 0
                 && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LICENSE_SERVER_ADMIN_PASSWORD"));
             var databasePath = Path.Combine(dataDirectory, "license-service.sqlite");
-            var needsLicenseStore = localFloatingServer || namedPolicy != null || (licenseCache.Count > 0 && cacheLength > 0)
-                || enableFileManagement || File.Exists(databasePath);
+            var cacheProxyResponses = proxy && (OnlineTrust != null || RsaProxy != null) && cacheLength > 0;
+            var needsLicenseStore = cacheProxyResponses || localFloatingServer || namedPolicy != null ||
+                LocalOnly || (licenseCache.Count > 0 && cacheLength > 0) ||
+                enableFileManagement || File.Exists(databasePath);
             Activity = new ActivityLog(databasePath, logRetentionDays);
             try
             {
@@ -579,8 +608,9 @@ namespace LicenseServer
             {
                 try
                 {
-                    if (MlDsaOnlyOnline)
-                        OnlineTrust.EnablePersistence(databasePath);
+                    if (OnlineTrust != null && (proxy || MlDsaOnlyOnline))
+                        OnlineTrust.EnablePersistence(databasePath, cacheProxyResponses: proxy, pairedProxy: RsaProxy);
+                    RsaProxy?.EnablePersistence(databasePath, cacheProxyResponses: true, pairedProxy: OnlineTrust);
                     if (localFloatingServer || namedPolicy != null) FloatingLeases = new FloatingLeaseStore(databasePath, Activity);
                     if (namedPolicy != null)
                     {
@@ -657,8 +687,8 @@ namespace LicenseServer
 
             }
 
-            // ML-DSA-only refresh uses the verified in-memory publisher cache.
-            if (cacheLength > 0 && OfflineTrust == null && !MlDsaOnlyOnline)
+            // Only RSA responses use the legacy disk cache.
+            if (cacheLength > 0 && !LocalOnly && !MlDsaOnlyOnline && RsaProxy == null)
             {
                 WriteMessage(Helpers.LoadFromLocalCache(licenseCache, WriteMessage, pathToCacheFolder));
                 try
@@ -730,6 +760,12 @@ namespace LicenseServer
                 form = FeatureEvents.ReadFields(body, request.ContentType);
                 activity = ActivityEvent.Request(method, form ?? new NameValueCollection());
             }
+            else if (method == APIMethod.Deactivate && (OnlineTrust != null || RsaProxy != null) && !localFloatingServer &&
+                NamedAssignments == null && string.Equals(request.ContentType?.Split(';')[0].Trim(),
+                    "application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                activity = ActivityEvent.ProxyDeactivation(body);
+            }
             else if (method != APIMethod.Unknown)
             {
                 form = HttpUtility.ParseQueryString(System.Text.Encoding.UTF8.GetString(body));
@@ -789,9 +825,12 @@ namespace LicenseServer
                     LocalFiles, cacheLength, ConfigurationExpires);
                 Helpers.ReturnResponse(response, context, activity);
             }
-            else if (OfflineTrust != null)
+            else if (LocalOnly)
             {
-                Helpers.ReturnResponse(Helpers.ErrorResponse("This API method is unavailable in the signed offline configuration."), context, activity);
+                var error = method == APIMethod.Deactivate
+                    ? "Offline verification cannot deactivate devices. Local assignments and floating licenses are disabled."
+                    : "This API method is unavailable in the signed offline configuration.";
+                Helpers.ReturnResponse(Helpers.ErrorResponse(error), context, activity);
             }
             else
             {

@@ -22,6 +22,7 @@ namespace LicenseServer
 
         // Public keys used for verification come from an installation trust anchor or an already verified configuration.
         internal LicenseServerConfiguration Configuration { get; private set; }
+        internal bool VerificationOnly => !Configuration.LocalFloatingServer && !Configuration.AllowLocalNodeLockedActivations;
 
         internal static string UnwrapConfigurationEnvelope(string text)
         {
@@ -102,13 +103,16 @@ namespace LicenseServer
             {
                 var json = Verify(envelope, format, rootPem);
                 var config = Parse(json).ToObject<LicenseServerConfiguration>();
-                if (config.OfflineMode || config.CacheLength <= 0 ||
+                if (config.OfflineMode || config.EnforceOffline || config.CacheLength < 0 ||
                     config.Port < 1 || config.Port > 65535 || config.ValidUntil <= DateTimeOffset.UtcNow ||
                     config.LogRetentionDays < 0 || config.ReassignmentCooldownDays < 0 ||
                     !string.IsNullOrEmpty(config.PathToConfigFile))
                 {
-                    throw new InvalidDataException("Online ML-DSA configuration requires online mode, a positive cache length, a valid port and a future expiry. External settings are disabled.");
+                    throw new InvalidDataException("Online ML-DSA configuration requires online mode, a nonnegative cache length, a valid port and a future expiry. External settings are disabled.");
                 }
+
+                if (config.CacheLength == 0 && (config.LocalFloatingServer || config.AllowLocalNodeLockedActivations))
+                    throw new InvalidDataException("Local licensing requires a cache length of at least one day.");
 
                 ValidatePublicKey(config.OnlineMlDsaPublisherKey);
                 if (mlDsaOnlyOnline)
@@ -154,11 +158,17 @@ namespace LicenseServer
         {
             var file = ReadEnvelope(envelope);
             if ((string)file["format"] == LicenseFormat)
+            {
+                // Legacy entitlements contain claims for local signing, not a client-verifiable MLDsaV1 response.
+                if (VerificationOnly)
+                    throw new InvalidDataException("Offline verification requires an MLDsaV1 activation file.");
+
                 return Verify(file, LicenseFormat, Configuration.MlDsaPublisherKey);
+            }
 
             var signed = ReadSignedLicense(file, Configuration.MlDsaPublisherKey);
-            // Only the verified, publisher-signed authorization permits importing an MLDsaV1 file.
-            if (signed["offlineLicenseServer"]?.Type != JTokenType.Boolean || !(bool)signed["offlineLicenseServer"])
+            // Only local issuance needs delegation. Verification returns the original signed file.
+            if (!VerificationOnly && (signed["offlineLicenseServer"]?.Type != JTokenType.Boolean || !(bool)signed["offlineLicenseServer"]))
                 throw new InvalidDataException("This ML-DSA license file is not authorized for offline License Server use.");
 
             return ((JObject)signed["license"]).ToString(Formatting.None);
@@ -209,27 +219,42 @@ namespace LicenseServer
         internal static void ValidateConfiguration(LicenseServerConfiguration config)
         {
             if (config == null || !config.OfflineMode || config.CacheLength <= 0 ||
-                (!config.LocalFloatingServer && !config.AllowLocalNodeLockedActivations) ||
                 config.Port < 1 || config.Port > 65535 || config.LogRetentionDays < 0 ||
                 config.ReassignmentCooldownDays < 0 || !string.IsNullOrEmpty(config.PathToConfigFile) ||
                 !string.IsNullOrEmpty(config.WebAPILogAccessToken) || !string.IsNullOrEmpty(config.OnlineMlDsaPublisherKey) ||
                 string.IsNullOrWhiteSpace(config.MlDsaPublisherId) || config.MlDsaPublisherId.Length > 256)
             {
-                throw new InvalidDataException("An ML-DSA configuration must authorize offline assignments and include a valid port, cache lifetime and publisher ID.");
+                throw new InvalidDataException("An offline ML-DSA configuration requires a valid port, file lifetime and publisher ID.");
             }
 
+            if (config.LogRetentionDays == 0) config.LogRetentionDays = null;
+
             ValidatePublicKey(config.MlDsaPublisherKey);
+            if (!config.LocalFloatingServer && !config.AllowLocalNodeLockedActivations)
+            {
+                if (config.EnableMlDsaResponses || !string.IsNullOrEmpty(config.MlDsaServerPrivateKey) ||
+                    !string.IsNullOrEmpty(config.MlDsaServerPublicKey) || !string.IsNullOrEmpty(config.ServerKey) ||
+                    !string.IsNullOrEmpty(config.OfflineRsaServerPublicKey) || !string.IsNullOrEmpty(config.RSAPublicKey))
+                {
+                    throw new InvalidDataException("Offline ML-DSA verification accepts only the publisher's ML-DSA public key.");
+                }
+
+                return;
+            }
+
             ValidatePublicKey(config.MlDsaServerPublicKey);
             if (!string.IsNullOrEmpty(config.RSAPublicKey))
                 ReadRsaPublicKey(config.RSAPublicKey);
             if (!string.IsNullOrEmpty(config.OfflineRsaServerPublicKey))
                 ReadRsaPublicKey(config.OfflineRsaServerPublicKey);
-
-            if (config.LogRetentionDays == 0) config.LogRetentionDays = null;
         }
 
         internal LocalSigningPolicy CreateSigningPolicy(bool requireMlDsa)
         {
+            // Verification returns the original publisher response. No local signer is authorized.
+            if (VerificationOnly)
+                return new LocalSigningPolicy(false, null);
+
             // RSA is available only when the verified offline configuration explicitly authorizes its key.
             var mlDsaOnly = requireMlDsa || string.IsNullOrEmpty(Configuration.OfflineRsaServerPublicKey);
             var signing = LocalSigningPolicy.FromConfiguration(Configuration, mlDsaOnly);

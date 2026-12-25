@@ -80,6 +80,22 @@ namespace LicenseServer
             if (MaxOverdraft == 0) SuccessState = KeyLogStates.Floating;
         }
 
+        internal static ActivityEvent ProxyDeactivation(byte[] body)
+        {
+            // Devolens accepts JSON as well as form data. Forward the original request
+            // and use its fields only to identify the device after a successful release.
+            var form = new NameValueCollection();
+            try
+            {
+                var fields = OfflinePackage.Parse(System.Text.Encoding.UTF8.GetString(body));
+                foreach (var name in new[] { "ProductId", "Key", "MachineCode", "Floating" })
+                    form[name] = fields.GetValue(name, StringComparison.OrdinalIgnoreCase)?.ToString();
+            }
+            catch (JsonException) { }
+
+            return Request(APIMethod.Deactivate, form);
+        }
+
         internal static ActivityEvent Request(APIMethod method, NameValueCollection form)
         {
             int.TryParse(form["ProductId"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var product);

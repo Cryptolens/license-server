@@ -48,6 +48,7 @@ namespace LicenseServer.Tests
         [InlineData(null, false)]
         [InlineData(0, false)]
         [InlineData(1, true)]
+        [InlineData(90, true)]
         public void RetentionRemovesExpiredRowsFromBothExports(int? retentionDays, bool enabled)
         {
             var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
@@ -66,7 +67,8 @@ namespace LicenseServer.Tests
                     ($cutoff - 1, $now, 'expired', 'usage', 1, '', ''),
                     ($cutoff, $now, 'boundary', 'usage', 1, '', ''),
                     ($now, $now, 'recent', 'usage', 1, '', '');";
-                command.Parameters.AddWithValue("$cutoff", now.AddDays(-1).ToUnixTimeSeconds());
+                var ageInDays = enabled ? retentionDays.Value : 1;
+                command.Parameters.AddWithValue("$cutoff", now.AddDays(-ageInDays).ToUnixTimeSeconds());
                 command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
                 command.ExecuteNonQuery();
             }

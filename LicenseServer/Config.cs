@@ -64,6 +64,9 @@ namespace LicenseServer
         public string MlDsaServerPrivateKey { get; set; }
         [Key(17)]
         public string OnlineMlDsaPublisherKey { get; set; }
+        // Absent in older dashboard exports, where offline mode still allows a hosted fallback.
+        [Key(18)]
+        public bool EnforceOffline { get; set; }
 
         // Set only after verifying the dedicated online configuration format.
         [IgnoreMember]
