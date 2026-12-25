@@ -1,4 +1,6 @@
-# Deploy and upgrade the License Server
+<a name="deploy-and-upgrade-the-license-server"></a>
+
+# Deploy the License Server
 
 [Quick start](../README.md#quick-start) · [Docker](../container/README.md) · [Build from source](build.md)
 
@@ -42,11 +44,13 @@ IFS= read -rs -n 131072 -p 'Paste the configuration string, then press Enter: ' 
 
 ## How long can the proxy use a cached response?
 
-The proxy tries Devolens first. In **Advanced settings**, set **Cache length (days)** to the maximum age of a response your app should accept during an outage. For example, with a value of `3`, a response signed two days ago has one day left. Set `0` to require an online check every time.
+The proxy checks with Devolens first. Under **Advanced settings**, set **Cache length (days)** to the maximum age of a signed response the proxy can reuse during an outage. With a three-day limit, a response signed two days ago has one day left. Enter `0` to require an online check every time.
 
-If your .NET client passes `signatureExpirationInterval` to `HasValidSignature`, keep the cache length at or below that interval. Otherwise the app can reject a response the proxy still considers current.
+If your .NET client passes `signatureExpirationInterval` to `HasValidSignature`, keep the cache length at or below that interval. Otherwise the client may reject a response that the proxy still considers current.
 
-For ML-DSA, [see which responses the proxy can reuse](ml-dsa.md#refreshing-hosted-ml-dsa-licenses). RC3 requires at least one day for ML-DSA and always forwards those checks. Offline installations use [Maximum license file age (days)](offline.md#prepare-the-site) instead.
+With a dashboard configuration, RC4 saves signed RSA and ML-DSA responses in `license-service.sqlite`. It stores `GetKey` separately from each device's `Activate` response. The access token, URL and form data must match the original request. The proxy can reuse a previous activation for the same device even if the license has no device limit. New activations and floating license renewals require a connection.
+
+For offline licensing, set [Maximum license file age (days)](offline.md#prepare-the-site) instead.
 
 ## Signed configuration file
 
@@ -72,7 +76,7 @@ For offline use, [choose how to load the licenses](offline.md#prepare-the-site).
 
 ## Running the license server as a service
 
-Use absolute paths for the server, configuration, activation folder and cache folder. Give the service account read access to the configuration and activation files, and write access to the cache folder. For web uploads on v2.14 or later, set `LICENSE_SERVER_ADMIN_PASSWORD` in the service environment. If the service is already installed, update its configuration and restart it. Register a new service only once.
+Use absolute paths for the server, configuration, activation folder and data folder. Give the service account read access to the configuration and activation files, and write access to the data folder. For web uploads on v2.14 or later, set `LICENSE_SERVER_ADMIN_PASSWORD` in the service environment. If the service is already installed, update its configuration and restart it. Register a new service only once.
 
 ### With an environment variable (v2.13 and later)
 
@@ -100,7 +104,7 @@ If your service already passes the configuration string with `-config`, you can 
 
 Check the service status with `sc.exe queryex license-server`. Use `sc.exe stop license-server` to stop it and `sc.exe delete license-server` to remove it.
 
-Check the Windows Event Log for the listening address and startup errors. For help, contact [support@cryptolens.io](mailto:support@cryptolens.io).
+Check the Windows Event Log for the listening address and startup errors. For help, contact [help@devolens.com](mailto:help@devolens.com).
 
 ## Allowing ports (Windows only)
 
@@ -113,7 +117,13 @@ If Windows Firewall blocks connections from client computers, allow inbound TCP 
 
 ## Existing installations
 
-If you're upgrading from v2.13, follow the [upgrade checklist](../README.md#upgrading-from-v213) before switching servers. To stay on v2.13, choose **RSA**. You can forward requests, run floating licenses locally or check devices already activated in Devolens. For the last option, choose **Advanced configuration**, select **Offline** and turn off both options under **Local licensing**.
+If you're upgrading from v2.13, follow the [migration guide](upgrading.md) before switching servers. To stay on v2.13, select **2.13 Stable** in the dashboard. For offline use, load the signed RSA files from the activation folder. Version 2.13 can still contact Devolens when a license is missing.
+
+### Data folder
+
+Under **Advanced settings**, set **Data folder** to a writable directory on the server. Leave it blank to use the working directory. For a Windows service, use an absolute path. With the supplied Docker Compose setup, leave it blank so the database stays in the `license-data` volume.
+
+This was **Cache File Folder** in v2.13. The configuration property is still `PathToCacheFolder`. The data folder contains `license-service.sqlite`, which stores uploaded licenses, assignments, floating leases, counter balances, logs and cached responses. Use the [cache length](#how-long-can-the-proxy-use-a-cached-response) and [log retention](usage.md#retaining-local-logs) settings to control how long the server keeps responses and logs.
 
 ### Configuration precedence
 
@@ -155,12 +165,12 @@ You can also enter a path to a separate JSON file in this field. The server read
 
 | Variable | Value |
 | --- | --- |
-| `cryptolens_offlinemode` | `true` for offline operation or `false` for online refresh. |
+| `cryptolens_offlinemode` | In legacy configurations, `true` checks the cache first and `false` requests an online refresh. A new RC4 offline configuration always stays offline. |
 | `cryptolens_port` | TCP port for the server. |
 | `cryptolens_activationfilefolder` | Path to the activation file folder. |
-| `cryptolens_cachelength` | Lifetime in days for the response cache or maximum age of an imported file. |
+| `cryptolens_cachelength` | Maximum age in days for cached responses or imported files. For the proxy cache and new offline configurations, this can shorten the signed limit. Offline files require at least one day. |
 | `cryptolens_pathtoconfigfile` | JSON settings file with a port or additional activation paths. |
-| `cryptolens_cachefolder` | Directory for persistent state. |
+| `cryptolens_cachefolder` | [Data folder](#data-folder) for the SQLite database and legacy cache. |
 
 ### Positional arguments
 

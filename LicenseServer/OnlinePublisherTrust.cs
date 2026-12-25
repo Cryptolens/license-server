@@ -5,8 +5,9 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Net;
-#if NET10_0_OR_GREATER
+#if NET5_0_OR_GREATER
 using System.Net.Http;
+using System.Net.Sockets;
 #endif
 using System.Security.Cryptography;
 using System.Text;
@@ -23,28 +24,51 @@ namespace LicenseServer
         internal static readonly TimeSpan AllowedFutureSignatureSkew = TimeSpan.FromSeconds(5);
 
         private readonly string publisherPem;
+        private readonly string rsaPublicKey;
         private readonly string publisherKeyId;
         private readonly int cacheDays;
         private readonly DateTimeOffset configurationExpiry;
         private string cacheConnectionString;
         private bool cacheProxyResponses;
+        private string pairedProxyPublisherId;
         private DateTimeOffset nextCacheCleanup;
         // Online refresh entries are separate from manually imported files and the legacy RSA disk cache.
         private readonly Dictionary<(LAKeyGeneral License, string Token), LAResult> refreshed =
             new Dictionary<(LAKeyGeneral, string), LAResult>();
 
         internal OnlinePublisherTrust(string publisherPem, int cacheDays, DateTimeOffset configurationExpiry)
+            : this(publisherPem, cacheDays, configurationExpiry, OfflinePackage.PublicKeyId(publisherPem))
         {
-            this.publisherPem = publisherPem;
-            this.cacheDays = cacheDays;
-            this.configurationExpiry = configurationExpiry;
-            publisherKeyId = OfflinePackage.PublicKeyId(publisherPem);
         }
 
-        internal JObject ReadVerifiedClaims(string response, LAKeyGeneral expected, DateTimeOffset now)
+        private OnlinePublisherTrust(string publisherPem, int cacheDays, DateTimeOffset configurationExpiry, string keyId,
+            string rsaPublicKey = null)
+        {
+            this.publisherPem = publisherPem;
+            this.rsaPublicKey = rsaPublicKey;
+            this.cacheDays = cacheDays;
+            this.configurationExpiry = configurationExpiry;
+            publisherKeyId = keyId;
+        }
+
+        internal static OnlinePublisherTrust ForRsaProxy(string publicKey, int days, DateTimeOffset expiry)
+        {
+            // Share the snapshot store, but isolate each publisher and response format.
+            using (var hash = SHA256.Create())
+            {
+                var id = "rsa:" + Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(publicKey)));
+                return new OnlinePublisherTrust(null, days, expiry, id, publicKey);
+            }
+        }
+
+        internal JObject ReadVerifiedClaims(string response, LAKeyGeneral expected, DateTimeOffset now,
+            Action<LAKey, LAResult> observeRsa = null)
         {
             if (configurationExpiry <= now || string.IsNullOrEmpty(response) || response.Length > LocalLicenseFiles.MaxFileBytes)
                 throw new InvalidDataException("The signing configuration expired or the hosted response is too large.");
+
+            if (rsaPublicKey != null)
+                return ReadRsaClaims(response, expected, observeRsa);
 
             var signed = OfflinePackage.ReadSignedLicense(OfflinePackage.Parse(response), publisherPem);
             var claims = (JObject)signed["license"];
@@ -171,9 +195,11 @@ namespace LicenseServer
             return token;
         }
 
-        internal void EnablePersistence(string databasePath, bool cacheProxyResponses = false)
+        internal void EnablePersistence(string databasePath, bool cacheProxyResponses = false,
+            OnlinePublisherTrust pairedProxy = null)
         {
             this.cacheProxyResponses = cacheProxyResponses && cacheDays > 0;
+            pairedProxyPublisherId = this.cacheProxyResponses ? pairedProxy?.publisherKeyId : null;
             cacheConnectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
             using (var connection = OpenCache())
             using (var transaction = connection.BeginTransaction())
@@ -307,7 +333,6 @@ namespace LicenseServer
 
         private string ReadBoundEnvelope(LAKeyGeneral key, string fingerprint, DateTimeOffset now, string proxyId = null)
         {
-#if NET10_0_OR_GREATER
             using (var connection = OpenCache())
             using (var command = CacheCommand(connection, key, proxyId ?? TokenCacheId(fingerprint)))
             {
@@ -324,15 +349,22 @@ namespace LicenseServer
                     if (!reader.Read()) return null;
 
                     var envelope = reader.GetString(0);
-                    if (!CryptographicOperations.FixedTimeEquals((byte[])reader.GetValue(1), BindSnapshot(fingerprint, envelope)))
+                    var stored = (byte[])reader.GetValue(1);
+                    var expected = BindSnapshot(fingerprint, envelope);
+#if NETFRAMEWORK
+                    // Both values are 32 bytes. .NET Framework lacks CryptographicOperations.
+                    int difference = 0;
+                    for (int i = 0; i < expected.Length; i++)
+                        difference |= stored[i] ^ expected[i];
+                    if (difference != 0) return null;
+#else
+                    if (!CryptographicOperations.FixedTimeEquals(stored, expected))
                         return null;
+#endif
 
                     return envelope;
                 }
             }
-#else
-            return null;
-#endif
         }
 
         private static byte[] BindSnapshot(string fingerprint, string envelope)
@@ -396,11 +428,24 @@ namespace LicenseServer
             if (error.Response != null)
                 return false;
 
-#if NET10_0_OR_GREATER
-            // HttpWebRequest on .NET can wrap refused connections and DNS errors in UnknownError.
+#if NET5_0_OR_GREATER
+            // HttpWebRequest wraps some connection failures in UnknownError. On .NET 5
+            // and 6 only the underlying socket tells us why the connection failed.
             if (error.Status == WebExceptionStatus.UnknownError && error.InnerException is HttpRequestException requestError)
-                return requestError.HttpRequestError == HttpRequestError.ConnectionError ||
-                    requestError.HttpRequestError == HttpRequestError.NameResolutionError;
+            {
+#if NET10_0_OR_GREATER
+                if (requestError.HttpRequestError != HttpRequestError.Unknown)
+                    return requestError.HttpRequestError == HttpRequestError.ConnectionError ||
+                        requestError.HttpRequestError == HttpRequestError.NameResolutionError;
+#endif
+                if (requestError.InnerException is SocketException socket)
+                {
+                    return socket.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset or
+                        SocketError.ConnectionAborted or SocketError.TimedOut or SocketError.NetworkDown or
+                        SocketError.NetworkUnreachable or SocketError.HostDown or SocketError.HostUnreachable or
+                        SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoData;
+                }
+            }
 #endif
             return error.Status == WebExceptionStatus.Timeout || error.Status == WebExceptionStatus.ConnectFailure ||
                 error.Status == WebExceptionStatus.NameResolutionFailure || error.Status == WebExceptionStatus.ConnectionClosed ||

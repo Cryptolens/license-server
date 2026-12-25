@@ -1,6 +1,6 @@
 # Offline usage, feature events and reports
 
-[Quick start](../README.md#quick-start) · [Offline imports and seats](offline.md) · [Docker tests](../container/README.md#test-offline-licensing)
+[Quick start](../README.md#quick-start) · [Offline imports and assignments](offline.md) · [Docker tests](../container/README.md#test-offline-licensing)
 
 ## Usage-based licensing offline
 
@@ -17,7 +17,7 @@ Use a license counter when the whole team shares a balance. Use a machine counte
 
 Pass `ProductId` and `Key` for both scopes, and `MachineCode` for machine counters. Add returns the object ID. Increment and Decrement accept the ID or name and an `IntValue` amount. With `EnableBound=true`, the resulting value must be at or below `Bound` for an increment, or at or above it for a decrement. If the request is denied, the balance stays at its previous value.
 
-The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports. Installations upgrading from the encrypted `usage` folder start with these opening balances.
+The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports.
 
 ## Resetting a license counter
 
@@ -38,7 +38,7 @@ Importing a newer signed file updates the allowance for the current period by th
 
 ## Recording feature events offline
 
-To measure which features customers use, have the application report each event explicitly. Recording an event does not deduct a credit. The [license activity export](#exporting-activity) covers requests and seat changes separately.
+To measure which features customers use, have the application report each event explicitly. Recording an event does not deduct a credit. The [license activity export](#exporting-activity) covers license requests and assignment changes separately.
 
 On the License Server configuration page, choose an offline setup. Under **Advanced settings**, enable **Allow Offline Feature Events**. Generate the configuration and restart the server with it. Applications can then post to `/api/ai/RegisterEvent` or `/api/ai/RegisterEvents` without a loaded license. Supply `ProductId` if you include a license key. Online servers forward these requests to Devolens.
 
@@ -48,13 +48,15 @@ To download events from SQLite, open **Licenses**, select **Export Feature Event
 
 ## Exporting activity
 
-Set `LICENSE_SERVER_ADMIN_PASSWORD`, open **Licenses**, and select **Export Activity**. Enter the administrator password and select **Download**. BSON is the default format for importing into Devolens. Select CSV for a text export. Both formats contain the same events in recorded order. For reports over the 20 MiB dashboard file limit, select **ZIP of BSON files (large reports)** and upload it in Devolens. The dashboard imports the BSON files in order. You can also extract the ZIP and upload the individual files. Each BSON file has its own header and record count, and each individual record must fit within the limit. The export page reports when there are no records or when a particular record is too large to fit in a ZIP part.
+Set `LICENSE_SERVER_ADMIN_PASSWORD` before starting the server. Open **Licenses**, select **Export Activity**, enter the administrator password and select **Download**. Choose CSV for a spreadsheet or keep the default BSON format. Both formats contain the same events in recorded order.
+
+For larger reports, select **ZIP of BSON files (large reports)**. Each file in the archive holds up to 20 MiB. If your Devolens dashboard includes **Offline Reports**, you can import these files there. The export page reports when there are no records or when a single record exceeds the limit.
 
 Each row has a stable `Id`, UTC `Time`, `Event` and numeric `State`. The server uses Devolens key-log codes where available. For example, `2014` is a regular floating activation, `2015` is an overdraft activation and `2024` is a floating capacity denial. A renewal keeps the same state as a grant and appears as `Renew`.
 
 For results without a hosted code, including `GetKey` and license imports, the server uses four local states. `-1` means success, `-2` means denied, `-3` means a server error and `-4` means the result is unknown.
 
-`Product`, `LicenseKey` and `MachineCode` identify the license and device where known. Seat snapshots show the signed limit (`MaxNoOfMachines`), assigned node-locked seats (`NodeMachines`) and active floating leases including overdraft (`FloatingMachines`) at the time of the request. `FloatingExpires` gives the recorded lease expiry in UTC. A blank cell means no value was recorded. A zero count means the server observed zero seats. Data-object operations can include `DOId` and `DOIntValue` for the object and integer amount involved.
+`Product`, `LicenseKey` and `MachineCode` identify the license and device when available. Each record can include the signed limit (`MaxNoOfMachines`), the number of assigned users or devices (`NodeMachines`) and the number of active floating leases, including overdrafts (`FloatingMachines`). These values reflect the time of the request. `FloatingExpires` gives the lease expiry in UTC. A blank cell means the server recorded no value. A zero means it recorded a count of zero. For data object operations, `DOId` identifies the object and `DOIntValue` gives the integer amount.
 
 The CSV prefixes formula-like identifiers and identifiers starting with an apostrophe with one extra apostrophe so spreadsheets display them as text. SQLite and the BSON export keep the original identifiers. BSON is a binary format without built-in encryption.
 
@@ -62,4 +64,6 @@ Each BSON export is a stream of BSON documents. The first document contains the 
 
 ## Retaining local logs
 
-Open **Advanced settings**, set **Log Retention (Days)** and regenerate the configuration. Restart the License Server with that configuration. A positive number of days applies to both license activity and feature events. The server deletes rows older than that many 24-hour days using each event's UTC occurrence time. Cleanup runs at startup and once an hour. An unset or zero value keeps logs indefinitely.
+In the [2.14 dashboard](https://app.cryptolens.io/Extensions/LicenseServer?serverVersion=2.14), open **Advanced settings** and set **Log Retention (Days)**. New configurations default to **90 days** for both key logs and feature events. Leave the field blank or enter `0` to keep all history. Existing configurations keep their retention settings.
+
+[Export any records you need](#exporting-activity) before applying a shorter limit. Generate a new configuration and restart the server. At startup and once an hour, the server deletes records older than the limit, measured from each event's UTC occurrence time. This includes records already in the database. The setting leaves license files, assignments, counter balances and the [proxy cache](deployment.md#how-long-can-the-proxy-use-a-cached-response) alone.

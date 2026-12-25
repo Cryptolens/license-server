@@ -68,6 +68,36 @@ namespace LicenseServer.Tests
         private NodeLockedAssignments Open(params LAResult[] files) => new NodeLockedAssignments(DatabasePath, policy, files, errors);
         private long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+        [Theory]
+        [InlineData(true, 60, 30)]
+        [InlineData(true, 7, 7)]
+        [InlineData(false, 60, 60)]
+        public void OfflineEnvironmentOverridesRespectTheSignedFileAgeAndLegacyMode(bool enforceOffline,
+            int requestedDays, int expectedDays)
+        {
+            const string days = "cryptolens_cachelength";
+            const string offline = "cryptolens_offlinemode";
+            var oldDays = Environment.GetEnvironmentVariable(days);
+            var oldMode = Environment.GetEnvironmentVariable(offline);
+
+            try
+            {
+                policy.EnforceOffline = enforceOffline;
+                policy.OfflineMode = true;
+                Environment.SetEnvironmentVariable(days, requestedDays.ToString());
+                Environment.SetEnvironmentVariable(offline, "false");
+
+                var config = Helpers.ReadFromEnvironmentVariables(policy);
+                Assert.Equal(expectedDays, config.CacheLength);
+                Assert.Equal(enforceOffline, config.OfflineMode);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(days, oldDays);
+                Environment.SetEnvironmentVariable(offline, oldMode);
+            }
+        }
+
         [Fact]
         public void SameLocalAssignmentSupportsLegacyRsaAndMlDsaClients()
         {
@@ -535,12 +565,14 @@ namespace LicenseServer.Tests
         {
             Assert.False(policy.AllowOfflineFeatureEvents);
             policy.AllowOfflineFeatureEvents = true;
+            policy.EnforceOffline = true;
             policy.OnlineMlDsaPublisherKey = "fixture-publisher-key";
             var current = MessagePack.MessagePackSerializer.Serialize(policy);
             Assert.True(ReadSignedConfiguration(current).AllowLocalNodeLockedActivations);
             Assert.True(ReadSignedConfiguration(current).AllowOfflineFeatureEvents);
             var reader = new MessagePack.MessagePackReader(new ReadOnlyMemory<byte>(current));
-            Assert.Equal(18, reader.ReadArrayHeader());
+            Assert.Equal(19, reader.ReadArrayHeader());
+            Assert.True(ReadSignedConfiguration(current).EnforceOffline);
             Assert.Equal("fixture-publisher-key", ReadSignedConfiguration(current).OnlineMlDsaPublisherKey);
 
             LicenseServerConfiguration ReadEarlierContract(int fieldCount)
@@ -560,6 +592,7 @@ namespace LicenseServer.Tests
                 return ReadSignedConfiguration(earlier);
             }
 
+            Assert.False(ReadEarlierContract(18).EnforceOffline);
             Assert.Null(ReadEarlierContract(17).OnlineMlDsaPublisherKey);
 
             var beforeMlDsa = ReadEarlierContract(15);
@@ -575,6 +608,7 @@ namespace LicenseServer.Tests
             Assert.True(beforeFeatureEvents.AllowLocalNodeLockedActivations);
 
             var original = ReadEarlierContract(11);
+            Assert.False(original.EnforceOffline);
             Assert.False(original.AllowOfflineFeatureEvents);
             Assert.False(original.AllowLocalNodeLockedActivations);
             Assert.Null(original.ReassignmentCooldownDays);

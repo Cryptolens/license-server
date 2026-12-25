@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
@@ -20,7 +21,7 @@ namespace LicenseServer.Tests
     public sealed partial class NodeLockedTests
     {
         [Fact]
-        public void OfflineImportRequiresSignedAuthorizationForStandardActivationFiles()
+        public void LocalIssuanceRequiresSignedAuthorizationForStandardActivationFiles()
         {
             if (!MLDsa.IsSupported)
             {
@@ -699,6 +700,296 @@ namespace LicenseServer.Tests
             return listener;
         }
 
+
+        [Fact]
+        public async Task RsaOfflineVerificationStaysLocalAndLegacyExportsKeepTheirFallback()
+        {
+            using var upstream = StartListener(out var origin);
+            using var local = StartListener(out var url);
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = url };
+            var requests = 0;
+            using var stopping = new CancellationTokenSource();
+            var mock = Respond();
+            var previousRefresh = Program.attemptToRefresh;
+            var previousFloating = Program.localFloatingServer;
+            var previousCache = Program.licenseCache;
+            var flags = new[] { nameof(Program.EnforceOffline), nameof(Program.LocalFiles) };
+            var properties = Array.ConvertAll(flags, name => typeof(Program).GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic));
+            var previousValues = Array.ConvertAll(properties, property => property.GetValue(null));
+            var format = new LAKey { ProductId = key.ProductId, Key = key.Key, SignMethod = 1 };
+            var file = FileWith(2, Now - 30, "listed");
+
+            try
+            {
+                Program.attemptToRefresh = false;
+                Program.localFloatingServer = false;
+                Program.licenseCache = new Dictionary<LAKey, LAResult> { [format] = file };
+                properties[0].SetValue(null, true);
+                properties[1].SetValue(null, FileStore(Program.licenseCache));
+
+                var overview = ServerPages.Overview("Offline configuration", null, 0);
+                Assert.Contains("Maximum License File Age", overview.Value);
+                Assert.DoesNotContain("Cache Length", overview.Value);
+
+                Assert.Equal(file.Response, await Call("Activate"));
+                Assert.Equal(file.Response, await Call("GetKey"));
+                AssertError(await Call("Deactivate"));
+                AssertError(await Call("GetKey", "missing"));
+                AssertError(await Call("Activate", "missing"));
+                AssertError(await Call("Activate", extra: "&FloatingTimeInterval=120"));
+                AssertError(await Call("Activate", extra: "&LicenseFormat=MLDsaV1"));
+
+                foreach (var blocked in new[] { false, true })
+                {
+                    var inactive = SignTestLicense(new LicenseKeyPI
+                    {
+                        ProductId = key.ProductId, Key = key.Key, SignDate = Now - 10,
+                        Block = blocked, Expires = blocked ? Now + 86400 : Now - 1,
+                        ActivatedMachines = new List<ActivationDataPIV3> { new ActivationDataPIV3 { Mid = "listed" } }
+                    });
+                    Program.licenseCache[format] = inactive;
+                    Assert.Equal(inactive.Response, await Call("GetKey"));
+                    AssertError(await Call("Activate"));
+                }
+
+                Assert.Equal(0, requests);
+                properties[0].SetValue(null, false);
+                Assert.Contains("Cache Length", ServerPages.Overview("Legacy configuration", null, 0).Value);
+                Assert.Contains("mock upstream", await Call("GetKey", "missing"));
+                Assert.Equal(1, requests);
+            }
+            finally
+            {
+                Program.attemptToRefresh = previousRefresh;
+                Program.localFloatingServer = previousFloating;
+                Program.licenseCache = previousCache;
+                for (int i = 0; i < properties.Length; i++) properties[i].SetValue(null, previousValues[i]);
+                stopping.Cancel();
+                upstream.Stop();
+                await mock.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
+            async Task Respond()
+            {
+                try
+                {
+                    while (!stopping.IsCancellationRequested)
+                    {
+                        var request = await upstream.GetContextAsync();
+                        requests++;
+                        using var response = request.Response;
+                        var body = Encoding.UTF8.GetBytes(Helpers.ErrorResponse("mock upstream"));
+                        response.ContentLength64 = body.Length;
+                        await response.OutputStream.WriteAsync(body);
+                    }
+                }
+                catch (HttpListenerException) when (stopping.IsCancellationRequested) { }
+                catch (ObjectDisposedException) when (stopping.IsCancellationRequested) { }
+            }
+
+            async Task<string> Call(string method, string license = "sample", string extra = "")
+            {
+                using var form = new StringContent("ProductId=7&Key=" + license + "&SignMethod=1&MachineCode=listed" + extra,
+                    Encoding.UTF8, "application/x-www-form-urlencoded");
+                var pending = client.PostAsync("/api/key/" + method, form);
+                var context = await local.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                ActivityEvent activity = null;
+                Program.ServeApiRequest(context, origin, ref activity);
+                using var result = await pending;
+                return await result.Content.ReadAsStringAsync();
+            }
+        }
+
+        [Fact]
+        public void FloatingResponsesPreservePublisherFieldsForBothFormats()
+        {
+            var input = new LicenseKeyPI
+            {
+                ProductId = key.ProductId, Key = key.Key, SignDate = Now - 60, Expires = Now + 3600,
+                AllowedMachines = "workstation", Notes = "2026-10-14T01:02:03.123Z", MaxNoOfMachines = 1
+            };
+            var file = SignTestLicense(input);
+            var devices = new List<ActivationDataPIV3> { new ActivationDataPIV3 { Mid = "floating:workstation" } };
+            var rsa = JObject.Parse(Helpers.SignLocalResponse(file, devices, policy.ServerKey));
+            var bytes = Convert.FromBase64String((string)rsa["LicenseKey"]);
+            Assert.True(server.VerifyData(bytes, Convert.FromBase64String((string)rsa["Signature"]),
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+            var data = JsonConvert.DeserializeObject<LicenseKeyPI>(Encoding.UTF8.GetString(bytes));
+            Assert.Equal(input.AllowedMachines, data.AllowedMachines);
+            Assert.Equal(input.Notes, data.Notes);
+            Assert.Equal("floating:workstation", Assert.Single(data.ActivatedMachines).Mid);
+            Assert.True(data.SignDate > input.SignDate);
+
+            if (!MLDsa.IsSupported) return;
+#pragma warning disable SYSLIB5006
+            using var responseKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var signer = LocalSigningPolicy.FromMlDsaKey(true, responseKey.ExportPkcs8PrivateKeyPem());
+#pragma warning restore SYSLIB5006
+            var ml = JObject.Parse(Helpers.SignLocalResponse(file, devices, null, signer.Sign));
+            var payload = Convert.FromBase64String((string)ml["signedPayload"]);
+            Assert.True(responseKey.VerifyData(payload, Convert.FromBase64String((string)ml["signature"])));
+            var claims = JObject.Parse(Encoding.UTF8.GetString(payload))["license"];
+            Assert.Equal(data.AllowedMachines, (string)claims["AllowedMachines"]);
+            Assert.Equal(data.ActivatedMachines[0].Mid, (string)claims["ActivatedMachines"][0]["Mid"]);
+        }
+
+        [Fact]
+        public async Task OfflineVerificationAcceptsRegularSignedFilesWithoutLocalSigning()
+        {
+            if (!MLDsa.IsSupported)
+            {
+                Assert.NotEqual("true", Environment.GetEnvironmentVariable("LICENSE_SERVER_REQUIRE_ML_DSA_TESTS"));
+                return;
+            }
+
+#pragma warning disable SYSLIB5006
+            using var issuer = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            using var publisherKey = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44);
+            var now = DateTimeOffset.UtcNow;
+            var config = new LicenseServerConfiguration
+            {
+                OfflineMode = true, Port = 8080, CacheLength = 1, ValidUntil = now.AddDays(2),
+                MlDsaPublisherId = "devolens:42", MlDsaPublisherKey = publisherKey.ExportSubjectPublicKeyInfoPem()
+            };
+            OfflinePackage ReadConfig() => OfflinePackage.ReadConfiguration(
+                OfflinePackage.Sign(JsonConvert.SerializeObject(config), OfflinePackage.ConfigFormat, issuer.ExportPkcs8PrivateKeyPem()),
+                issuer.ExportSubjectPublicKeyInfoPem());
+
+            var trust = ReadConfig();
+            Assert.True(trust.VerificationOnly);
+            Assert.False(trust.CreateSigningPolicy(true).MlDsaEnabled);
+            Assert.False(trust.CreateSigningPolicy(false).RsaEnabled);
+            config.EnableMlDsaResponses = true;
+            Assert.Throws<InvalidDataException>(() => ReadConfig());
+            config.EnableMlDsaResponses = false;
+            config.MlDsaServerPrivateKey = publisherKey.ExportPkcs8PrivateKeyPem();
+            Assert.Throws<InvalidDataException>(() => ReadConfig());
+            config.MlDsaServerPrivateKey = null;
+            config.ValidUntil = now.AddMinutes(10);
+            var shortLived = ReadConfig();
+
+            var claims = new JObject
+            {
+                ["ProductId"] = key.ProductId, ["Key"] = key.Key, ["SignDate"] = Now - 10,
+                ["Expires"] = Now + 259200, ["Block"] = false, ["MaxNoOfMachines"] = 2,
+                ["ActivatedMachines"] = new JArray(new JObject { ["Mid"] = "listed", ["Time"] = Now - 30 },
+                    new JObject { ["Mid"] = "floating:lease", ["Time"] = Now - 30 })
+            };
+            string ActivationFile(bool? authorized = null)
+            {
+                var signed = JObject.FromObject(new
+                {
+                    format = LocalSigningPolicy.Format, algorithm = "ML-DSA-44",
+                    keyId = OfflinePackage.PublicKeyId(config.MlDsaPublisherKey),
+                    license = claims
+                });
+                if (authorized.HasValue) signed["offlineLicenseServer"] = authorized.Value;
+
+                var payload = Encoding.UTF8.GetBytes(signed.ToString(Formatting.None));
+                return JsonConvert.SerializeObject(new
+                {
+                    result = 0, signedPayload = Convert.ToBase64String(payload),
+                    signature = Convert.ToBase64String(publisherKey.SignData(payload))
+                }, Formatting.Indented);
+            }
+
+            var original = ActivationFile();
+            var cache = new Dictionary<LAKey, LAResult>();
+            LocalLicenseFiles OpenStore() => new LocalLicenseFiles(DatabasePath, cache, null, null,
+                1, trust.Configuration.ValidUntil, offlineTrust: trust);
+            var store = OpenStore();
+            Assert.Equal(claims.ToString(Formatting.None), trust.ReadEntitlement(ActivationFile(true)));
+            var legacy = OfflinePackage.Sign(claims.ToString(), OfflinePackage.LicenseFormat, publisherKey.ExportPkcs8PrivateKeyPem());
+            Assert.NotNull(store.Import("legacy.skm", Encoding.UTF8.GetBytes(legacy)));
+            Assert.Null(store.Import("upload.skm", Encoding.UTF8.GetBytes(original)));
+            cache.Clear();
+            store = OpenStore();
+            var file = Assert.Single(cache).Value;
+            var shortStore = new LocalLicenseFiles(DatabasePath, cache, null, null, 1,
+                shortLived.Configuration.ValidUntil, offlineTrust: shortLived);
+            Assert.True(shortStore.CanReturnPublisherResponse(file, APIMethod.GetKey, null, now));
+            Assert.False(shortStore.CanReturnPublisherResponse(file, APIMethod.GetKey, null, now.AddMinutes(11)));
+            Assert.False(store.CanReturnPublisherResponse(file, APIMethod.GetKey, null, now.AddDays(1)));
+            Assert.False(store.CanReturnPublisherResponse(file, APIMethod.GetKey, null, now.AddMinutes(-1)));
+
+            using var local = StartListener(out var localUrl);
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+            var previousRefresh = Program.attemptToRefresh;
+            var previousFloating = Program.localFloatingServer;
+            var previousCache = Program.licenseCache;
+            var flags = new[] { nameof(Program.OfflineTrust), nameof(Program.LocalSigning), nameof(Program.LocalFiles) };
+            var properties = Array.ConvertAll(flags, name => typeof(Program).GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic));
+            var previousValues = Array.ConvertAll(properties, property => property.GetValue(null));
+            try
+            {
+                Program.attemptToRefresh = false;
+                Program.localFloatingServer = false;
+                Program.licenseCache = cache;
+                properties[0].SetValue(null, trust);
+                properties[1].SetValue(null, trust.CreateSigningPolicy(true));
+                properties[2].SetValue(null, store);
+
+                Assert.Equal(original, await Call("GetKey"));
+                Assert.Equal(original, await Call("Activate", "listed"));
+                AssertDenied(await Call("Activate", "unknown"));
+                AssertDenied(await Call("Activate", ""));
+                AssertDenied(await Call("Activate", "floating:lease"));
+                AssertDenied(await Call("Activate", "listed", "&FloatingTimeInterval=10"));
+                AssertDenied(await Call("GetKey", format: false));
+                AssertDenied(await Call("Deactivate", "listed"));
+                Assert.Null(store.Remove(key));
+                AssertDenied(await Call("Activate", "listed"));
+
+                var path = Path.Combine(directory.FullName, "verification.skm");
+                File.WriteAllText(path, original);
+                Assert.True(Helpers.LoadLicenseFromFile(cache, new ConcurrentDictionary<LAKey, string>(), path,
+                    null, 1, out var error, trust), error);
+                properties[2].SetValue(null, OpenStore());
+                Assert.Equal(original, await Call("Activate", "listed"));
+
+                claims["Block"] = true;
+                claims["SignDate"] = Now - 5;
+                File.WriteAllText(path, ActivationFile(true));
+                Assert.True(Helpers.LoadLicenseFromFile(cache, new ConcurrentDictionary<LAKey, string>(), path,
+                    null, 1, out error, trust), error);
+                Assert.Equal(File.ReadAllText(path), await Call("GetKey"));
+                AssertDenied(await Call("Activate", "listed"));
+                claims["Block"] = false;
+                claims["Expires"] = Now - 20;
+                claims["SignDate"] = Now - 2;
+                File.WriteAllText(path, ActivationFile(true));
+                Assert.True(Helpers.LoadLicenseFromFile(cache, new ConcurrentDictionary<LAKey, string>(), path,
+                    null, 1, out error, trust), error);
+                Assert.Equal(File.ReadAllText(path), await Call("GetKey"));
+                AssertDenied(await Call("Activate", "listed"));
+            }
+            finally
+            {
+                Program.attemptToRefresh = previousRefresh;
+                Program.localFloatingServer = previousFloating;
+                Program.licenseCache = previousCache;
+                for (int i = 0; i < properties.Length; i++) properties[i].SetValue(null, previousValues[i]);
+            }
+
+            static void AssertDenied(string response) =>
+                Assert.Equal(1, (int)JObject.Parse(response).GetValue("result", StringComparison.OrdinalIgnoreCase));
+
+            async Task<string> Call(string method, string machine = "", string extra = "", bool format = true)
+            {
+                var fields = "ProductId=" + key.ProductId + "&Key=" + key.Key + "&MachineCode=" + machine + extra;
+                fields += format ? "&LicenseFormat=MLDsaV1" : "&Sign=true&SignMethod=1";
+                using var content = new StringContent(fields, Encoding.UTF8, "application/x-www-form-urlencoded");
+                var pending = client.PostAsync(new Uri(localUrl, "/api/key/" + method), content);
+                var context = await local.GetContextAsync().WaitAsync(client.Timeout);
+                ActivityEvent activity = null;
+                try { Program.ServeApiRequest(context, new Uri("http://127.0.0.1:1/"), ref activity); }
+                finally { context.Response.Close(); }
+                using var response = await pending;
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadAsStringAsync();
+            }
+#pragma warning restore SYSLIB5006
+        }
 
         [Fact]
         public void MlDsaEntitlementSupportsLegacyClientsAndPreservesAssignmentsAcrossMigration()

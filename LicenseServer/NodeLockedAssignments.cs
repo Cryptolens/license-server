@@ -218,8 +218,7 @@ namespace LicenseServer
                     machines.AddRange(leases.Select(Helpers.FloatingResponseDevice));
                 }
 
-                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey,
-                    preservePublisherFields: true, mlDsaSigner: mlDsaSigner);
+                var response = Helpers.SignLocalResponse(file, machines, policy.ServerKey, mlDsaSigner);
                 if (!getKey)
                 {
                     using (var command = Command(connection, transaction, key))

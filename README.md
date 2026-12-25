@@ -4,9 +4,11 @@
 
 <a name="idea"></a>
 
-Your app can check licenses on your customer's network even when the computers running it have no internet access. If one machine can reach [Devolens](https://devolens.com/) (formerly Cryptolens), it can forward requests for everyone. If the whole network is offline, the server can check licenses from files you bring to the site.
+The [Devolens](https://devolens.com/) License Server lets your software verify licenses on a customer's network. Client devices connect to the local server. If the server has internet access, it can forward requests to Devolens (formerly Cryptolens). On an air-gapped network, it checks licenses against signed files you import.
 
-We recommend using the configuration from the [Devolens dashboard](https://app.cryptolens.io/Extensions/LicenseServer). You can [run the server directly](#start-the-server), [install it as a Windows service](docs/deployment.md#running-the-license-server-as-a-service) or [run it in Docker](container/README.md).
+Start with the configuration from the [Devolens dashboard](https://app.cryptolens.io/Extensions/LicenseServer). You can [run the server directly](#start-the-server), [install it as a Windows service](docs/deployment.md#running-the-license-server-as-a-service) or [run it in Docker](container/README.md).
+
+Already running v2.13? See [what's new in v2.14 and how to upgrade](docs/upgrading.md).
 
 ![Client machines connecting to Devolens through a local License Server](example.png)
 
@@ -18,24 +20,30 @@ License Server requires a [separate subscription](https://devolens.com/capabilit
 
 <a name="supported-licensing-models"></a>
 <a name="generate-the-configuration"></a>
+<a name="choose-a-setup"></a>
 
-### Choose a setup
+### Choose a template
 
-Open [License Server](https://app.cryptolens.io/Extensions/LicenseServer) in your dashboard and choose the option that fits your customer's requirements.
+Open [License Server](https://app.cryptolens.io/Extensions/LicenseServer?serverVersion=2.14) in your dashboard, select **2.14 RC** and choose a template.
 
 | What you want to do | Choose in the dashboard |
 | --- | --- |
-| Check licenses online through one server | **Online reverse proxy** |
-| Limit how many people can use the app at once | **Offline floating licenses** |
-| Assign licenses to people or devices on the local server | **Offline named users or node-locked devices** |
-| Combine modes, manage licenses online or check existing activations | **Advanced configuration** |
+| Forward license checks to Devolens through one server | **Online reverse proxy** |
+| Verify existing activations against a signed RSA or ML-DSA license file | **Offline verification only** |
+| Limit the number of concurrent users | **Offline floating licenses** |
+| Assign licenses to individual users or devices | **Offline named users or node-locked devices** |
+| Offer floating licenses alongside individual assignments | **Offline floating licenses, named users and node-locked devices** |
 
-Choose the signing mode your app uses, then click **Generate Configuration**. If you have both RSA and [ML-DSA](docs/ml-dsa.md#requirements) clients, choose **RSA and ML-DSA**.
+You can adjust any template under **Advanced settings**. For example, to manage floating licenses on a server with internet access, select **Offline floating licenses** and change **Connectivity** to **Online**. The dashboard shows **Custom setup** when your settings differ from the templates.
 
-- On the server, set the [`cryptolens_configurationstring` environment variable](docs/deployment.md#using-environment-variables) to the value you get from **Copy configuration string**. You can also [download the same configuration as a file](docs/deployment.md#signed-configuration-file).
-- In your app, use the **public key** shown beside the configuration to verify license responses.
+Choose the signing mode your application supports. For **Offline verification only**, select **RSA** or **ML-DSA only** to match the license file. The other templates also support **RSA and ML-DSA** for networks with both types of clients.
 
-Keep the configuration private. It can contain signing keys. Only the server administrator needs it.
+Select **Generate Configuration**.
+
+- **Server configuration.** Select **Copy configuration string** and set the [`cryptolens_configurationstring` environment variable](docs/deployment.md#using-environment-variables) on the server. You can also [download the configuration as a file](docs/deployment.md#signed-configuration-file).
+- **Public key.** Use the publisher's public key to verify licenses signed by Devolens. For responses signed locally, use the server's response public key.
+
+Keep the configuration private. It can contain signing keys. Only the server administrator needs the complete configuration.
 
 <a name="using-the-pre-built-license-server"></a>
 <a name="starting-the-server"></a>
@@ -47,19 +55,19 @@ Keep the configuration private. It can contain signing keys. Only the server adm
 
 ### Start the server
 
-For offline use, [choose how to load your licenses](#offline-setup). If you plan to upload them through **Licenses** (v2.14 or later), set `LICENSE_SERVER_ADMIN_PASSWORD` in the server, service or Compose environment before startup.
+For offline use, [choose how to load your licenses](#offline-setup). To upload files through **Licenses** (v2.14 or later), set `LICENSE_SERVER_ADMIN_PASSWORD` in the server, service or Compose environment before startup.
 
 - **Run the server directly.** Extract the [.NET 10 package](https://github.com/Cryptolens/license-server/releases). [Set `cryptolens_configurationstring` in PowerShell or Bash](docs/deployment.md#using-environment-variables), then run `.\LicenseServer.exe` in elevated PowerShell or `./LicenseServer` on Linux or macOS.
-- **Run as a Windows service.** [Configure and register the service](docs/deployment.md#running-the-license-server-as-a-service). A service won't inherit your PowerShell session's variables.
-- **Run it in Docker.** Follow the [Docker Compose guide](container/README.md) to build the image or load it from an offline bundle, then run `docker compose up -d`.
+- **Run as a Windows service.** [Configure and register the service](docs/deployment.md#running-the-license-server-as-a-service). Set the environment variable for the service. It won't inherit variables from your PowerShell session.
+- **Run in Docker.** Follow the [Docker Compose guide](container/README.md) to build the image or load it from an offline bundle, then run `docker compose up -d`.
 
-Open [http://localhost:8080](http://localhost:8080) on the server to check that it's running. If you chose a different port in **Advanced settings**, use that port here and in your app.
+Open [http://localhost:8080](http://localhost:8080) on the server to confirm it's running. If you changed the port in **Advanced settings**, use that port here and in the client configuration.
 
 ### Connect to the server
 
-Suppose the server's IP address is `192.168.0.2`. In the [.NET SDK](https://github.com/Cryptolens/cryptolens-dotnet), set `LicenseServerUrl` to `http://192.168.0.2:8080` on your `Key.Activate` or `Key.GetKey` request. Use `localhost` only if the app runs on the server itself.
+For example, if the server runs at `192.168.0.2`, set `LicenseServerUrl` to `http://192.168.0.2:8080` on your `Key.Activate` or `Key.GetKey` request in the [.NET SDK](https://github.com/Cryptolens/cryptolens-dotnet). Use `localhost` only when the client and server run on the same computer.
 
-For a working C# example, expand **Configuration file and installation instructions** in the dashboard. Fill in your product ID, license key, server address, public key and any required token. Run the example and look for **Activation verified.**
+For a working C# example, expand **Configuration file and installation instructions** in the dashboard. Enter your product ID, license key, server address, public key and any required access token. Run the example and look for **Activation verified.**
 
 <a name="common-use-cases"></a>
 
@@ -69,18 +77,18 @@ For a working C# example, expand **Configuration file and installation instructi
 
 ### Online reverse proxy
 
-Only the server needs access to `api.cryptolens.io` over HTTPS on port 443. There's no activation file to download. Keep using your Devolens access token and publisher public key.
+Only the local server needs access to `api.cryptolens.io` over HTTPS on port 443. Clients continue to use your Devolens access token and publisher public key. The proxy requires no activation file.
 
-The proxy checks with Devolens first. If the connection drops, it can [reuse a recent response](docs/deployment.md#how-long-can-the-proxy-use-a-cached-response) for a license it has already checked.
+The proxy checks with Devolens first. During an outage, it can [reuse a recent signed response](docs/deployment.md#how-long-can-the-proxy-use-a-cached-response) for the same request. RC4 stores `Activate` and `GetKey` responses separately for both RSA and ML-DSA. New activations and floating license renewals require a connection.
 
 <a name="customers-who-are-permanently-offline"></a>
 <a name="import-and-remove-license-files"></a>
 
 ### Offline setup
 
-In **Products**, open **Manage activations** next to each license. [Choose the file format for your signing mode](docs/offline.md#prepare-the-site), then click **Download file only**. You can load the signed `.skm` file in either of two ways.
+In **Products**, open **Manage activations** next to each license. [Choose the file format for your signing mode](docs/offline.md#prepare-the-site), then click **Download file only**. Choose how to load the signed `.skm` file.
 
-- **Upload through the web interface (recommended for v2.14 and later).** Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. On the local server, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. [Uploads](docs/offline.md#import-and-remove-license-files) survive restarts.
+- **Upload a file (v2.14 or later).** Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. On the local server, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. The server keeps [uploaded files](docs/offline.md#import-and-remove-license-files) across restarts.
 - **Load from a folder.** For automated deployments or v2.13, place the files in the configured activation folder before startup. The default is `licensefiles/` in the server's working directory. With Docker Compose, use `site/licenses/` beside `compose.yaml`. To update a license loaded this way, replace the file there and restart the server.
 
 Create any configured activation folder before startup. It can stay empty if you use uploads.
@@ -88,9 +96,15 @@ Create any configured activation folder before startup. It can stay empty if you
 <a name="floating-licenses-offline"></a>
 <a name="named-users-and-node-locked-devices-offline"></a>
 
-Say a team of ten has three licenses. With [floating licenses](docs/offline.md#floating-licenses-offline), any three people can use the app at once. With [named licenses](docs/offline.md#named-users-and-node-locked-devices-offline), the same three people have access until you reassign the licenses.
+A team of ten has three licenses. With [floating licenses](docs/offline.md#floating-licenses-offline), any three team members can use the software at the same time. With [named licenses](docs/offline.md#named-users-and-node-locked-devices-offline), three specific people have access until you reassign the licenses.
 
-Already activated the devices in Devolens? Choose **Advanced configuration**, **Offline** and **RSA**. Turn off both options under **Local licensing** to check only the devices listed in the imported files.
+If you enable both models, the limits are independent. A limit of 3 allows up to 3 concurrent floating users and 3 assigned users or devices.
+
+If you already activated the devices in Devolens, choose **Offline verification only**. For activation requests, the server checks the machine code against the imported file. Your application verifies the original signed license with the publisher's public key. This mode cannot assign licenses or issue floating licenses.
+
+For [ML-DSA verification](docs/ml-dsa.md#issuing-and-running-offline-ml-dsa-packages), use the .NET 10 build of **v2.14 RC4** or later. Import a standard signed **ML-DSA-44** activation file.
+
+With an **Offline** configuration generated in **2.14 RC**, the server checks licenses locally and returns an error if a license is missing. [Older RSA configurations](docs/upgrading.md#start-the-new-server) can still contact Devolens.
 
 <a name="usage-based-licensing-offline"></a>
 <a name="resetting-a-license-counter"></a>
@@ -102,7 +116,7 @@ Already activated the devices in Devolens? Choose **Advanced configuration**, **
 
 ### Usage-based licensing and quotas
 
-Use [counters](docs/usage.md) to track usage, deduct prepaid credits or set a quota, such as [five builds per day](docs/usage.md#resetting-a-license-counter). This works offline too.
+Use [local counters](docs/usage.md) to track usage, deduct prepaid credits or enforce quotas such as [five builds per day](docs/usage.md#resetting-a-license-counter), even when the network is offline.
 
 <a name="additional-features"></a>
 <a name="allowing-ports-windows-only"></a>
@@ -117,8 +131,9 @@ Use [counters](docs/usage.md) to track usage, deduct prepaid credits or set a qu
 <a name="building-and-running-the-server"></a>
 <a name="packaging-self-contained-builds"></a>
 <a name="building-the-combined-binarieszip"></a>
+<a name="advanced-configuration"></a>
 
-## Advanced configuration
+## More guides
 
 - [Deployment, caching and firewall settings](docs/deployment.md)
 - [Importing licenses and managing assignments](docs/offline.md)
@@ -135,13 +150,8 @@ Use [counters](docs/usage.md) to track usage, deduct prepaid credits or set a qu
 
 ## Existing installations
 
-**Already using v2.13?** Keep your RSA configuration, client public key and [startup method](docs/deployment.md#existing-installations). **Copy configuration string** gives you the value previously called **Configuration Data**. You can still use `cryptolens_configurationstring`, `-config` or `ConfigurationFromCryptolens`.
+<a name="upgrading-from-v213"></a>
 
-Upgrade before enabling named assignments, offline feature events, log retention or ML-DSA. v2.13 can read an RSA configuration and silently ignore newer options.
+If you run v2.13, follow the [migration guide](docs/upgrading.md) before switching to v2.14. It covers your existing configuration, cached licenses, floating leases and usage balances.
 
-### Upgrading from v2.13
-
-1. Back up your configuration, activation files, cache and `usage` folder. [Keep the RSA response key](docs/deployment.md#keep-your-existing-rsa-response-key) trusted by your existing clients.
-2. If you use floating licenses, stop v2.13 and let [outstanding leases expire](docs/offline.md#floating-licenses-offline) before starting v2.14. v2.13 kept leases in memory.
-3. If you track usage, reconcile the old logs before switching. [SQLite counters](docs/usage.md) start from their opening values. The server doesn't import the old `usage` folder.
-4. Give the server write access to its data directory and test an existing client. If you're also switching to ML-DSA only, [check how to move assignments](docs/ml-dsa.md#moving-existing-assignments-to-ml-dsa-only-online).
+For service settings, configuration options and the data folder, see [Deployment](docs/deployment.md#existing-installations).

@@ -20,7 +20,7 @@ If you use a [signed configuration file](deployment.md#signed-configuration-file
 dotnet LicenseServer.dll -config-file /path/to/license-server-config.txt
 ```
 
-Relative activation and cache paths start at the working directory. For offline testing, set `LICENSE_SERVER_ADMIN_PASSWORD` before launch and [upload the signed files](offline.md#import-and-remove-license-files) on **Licenses**. If you configure an activation folder, create it before launch. You can also place the files there for automatic loading.
+Relative paths for activation files and the data folder start at the working directory. For offline testing, set `LICENSE_SERVER_ADMIN_PASSWORD` before launch and [upload the signed files](offline.md#import-and-remove-license-files) on **Licenses**. If you configure an activation folder, create it before launch. You can also place the files there for automatic loading.
 
 ## Packaging self-contained builds
 
