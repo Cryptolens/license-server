@@ -34,14 +34,16 @@ Open [License Server](https://app.cryptolens.io/Extensions/LicenseServer?serverV
 | Assign licenses to individual users or devices | **Offline named users or node-locked devices** |
 | Offer floating licenses alongside individual assignments | **Offline floating licenses, named users and node-locked devices** |
 
+Every offline template supports [usage-based licensing](docs/usage.md#usage-based-licensing-offline). You can track usage, deduct prepaid credits or enforce recurring quotas.
+
 You can adjust any template under **Advanced settings**. For example, to manage floating licenses on a server with internet access, select **Offline floating licenses** and change **Connectivity** to **Online**. The dashboard shows **Custom setup** when your settings differ from the templates.
 
 Choose the signing mode your application supports. For **Offline verification only**, select **RSA** or **ML-DSA only** to match the license file. The other templates also support **RSA and ML-DSA** for networks with both types of clients.
 
-Select **Generate Configuration**.
+If you want the server to load files at startup, set **Activation File Folder** under **Advanced settings**. Leave it blank for web uploads. Select **Generate Configuration**.
 
 - **Server configuration.** Select **Copy configuration string** and set the [`cryptolens_configurationstring` environment variable](docs/deployment.md#using-environment-variables) on the server. You can also [download the configuration as a file](docs/deployment.md#signed-configuration-file).
-- **Public key.** Use the publisher's public key to verify licenses signed by Devolens. For responses signed locally, use the server's response public key.
+- **Public key.** Use the publisher's public key to verify licenses signed by Devolens. For responses signed locally, use the server's response public key. Switching between mixed and ML-DSA-only signing offline changes the [ML-DSA response key](docs/ml-dsa.md#choose-the-client-key).
 
 Keep the configuration private. It can contain signing keys. Only the server administrator needs the complete configuration.
 
@@ -89,9 +91,9 @@ The proxy checks with Devolens first. During an outage, it can [reuse a recent s
 In **Products**, open **Manage activations** next to each license. [Choose the file format for your signing mode](docs/offline.md#prepare-the-site), then click **Download file only**. Choose how to load the signed `.skm` file.
 
 - **Upload a file (v2.14 or later).** Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. On the local server, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. The server keeps [uploaded files](docs/offline.md#import-and-remove-license-files) across restarts.
-- **Load from a folder.** For automated deployments or v2.13, place the files in the configured activation folder before startup. The default is `licensefiles/` in the server's working directory. With Docker Compose, use `site/licenses/` beside `compose.yaml`. To update a license loaded this way, replace the file there and restart the server.
+- **Load from a folder.** Put the files in the folder you set in **Activation File Folder**. For Docker Compose, set it to `licensefiles` and put the files in `site/licenses/` beside `compose.yaml`. Restart the server after replacing a file.
 
-Create any configured activation folder before startup. It can stay empty if you use uploads.
+Create the folder before startup if you specified one. Existing configurations keep their folder setting. The v2.13 offline default is `licensefiles/` in the working directory.
 
 <a name="floating-licenses-offline"></a>
 <a name="named-users-and-node-locked-devices-offline"></a>
@@ -116,7 +118,7 @@ With an **Offline** configuration generated in **2.14 RC**, the server checks li
 
 ### Usage-based licensing and quotas
 
-Use [local counters](docs/usage.md) to track usage, deduct prepaid credits or enforce quotas such as [five builds per day](docs/usage.md#resetting-a-license-counter), even when the network is offline.
+Use [local counters](docs/usage.md#usage-based-licensing-offline) to share a prepaid balance across a team or give each assigned device its own allowance. For a recurring quota such as [five builds per day](docs/usage.md#resetting-a-license-counter), set a reset rule on the license key.
 
 <a name="additional-features"></a>
 <a name="allowing-ports-windows-only"></a>

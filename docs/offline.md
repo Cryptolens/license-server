@@ -19,6 +19,8 @@ To add or remove a device in this mode, update the activation in Devolens and im
 
 Under **Advanced settings**, set **Maximum license file age (days)** to at least one day. The server measures age from the signature date. A later import does not restart this period. Plan to replace each file before it reaches that age or the license expires. **Configuration expiry (days)** controls when you must renew the server configuration separately.
 
+Leave **Activation File Folder** blank for web uploads. To load files at startup, enter a folder under **Advanced settings**. For a Windows service, use an absolute path. For Docker Compose, enter `licensefiles`.
+
 Select **Generate Configuration** and transfer the [signed configuration string or file](deployment.md) privately to the server. For **Offline verification only**, configure your application to verify responses with the publisher's public key. For floating licenses or local assignments, use the local server's response public key. If your application limits the age of a signature, check that it will accept the file for the planned offline period.
 
 On the [product page](https://app.cryptolens.io/Product), open **Manage activations** beside the key and choose **Download file only** after selecting the file format.
@@ -29,9 +31,11 @@ On the [product page](https://app.cryptolens.io/Product), open **Manage activati
 | RSA and ML-DSA | **RSA Other languages** | The local server signs in the client's requested format. Requires floating licenses or assignments |
 | ML-DSA only | **ML-DSA-44** | The publisher for verification only. For floating licenses or assignments, the local server signs responses and the [account owner downloads the file](ml-dsa.md#issuing-and-running-offline-ml-dsa-packages) |
 
-To [upload signed `.skm` files through the web interface](#import-and-remove-license-files), set `LICENSE_SERVER_ADMIN_PASSWORD` in the server or Compose environment before startup. You can leave **Activation File Folder** blank or create the configured folder and leave it empty.
+To [upload signed `.skm` files through the web interface](#import-and-remove-license-files), set `LICENSE_SERVER_ADMIN_PASSWORD` in the server or Compose environment before startup.
 
-For automated deployments or v2.13, place the files in the configured activation folder before startup. The default is `licensefiles/` in the working directory. With Docker Compose, use `site/licenses/` beside `compose.yaml`. Check **Licenses** after startup. Use one server to manage each license and keep the data folder between restarts.
+If you specified an activation folder, create it before startup even if you plan to upload files. To load files automatically, put them in that folder. With Docker Compose, use `site/licenses/` beside `compose.yaml`. Existing configurations keep their folder setting, including the v2.13 offline default of `licensefiles/`.
+
+Check **Licenses** after startup. Use one server to manage each license and keep the data folder between restarts.
 
 ## Import and remove license files
 

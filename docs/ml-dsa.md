@@ -20,7 +20,9 @@ Select **Generate Configuration** and [start the server](../README.md#start-the-
 | The server checks an imported file with **Offline verification only** | **ML-DSA publisher public key** from the configuration result |
 | The server forwards the request to Devolens | **ML-DSA publisher public key** from the proxy configuration result or **Account Security → License Signing Keys** |
 
-Leave **Generate New ML-DSA Response Key** off to keep an existing key. Existing RSA clients can [keep their RSA response key](deployment.md#keep-your-existing-rsa-response-key).
+For offline floating licenses and assignments, **ML-DSA only** uses a different ML-DSA response key from **RSA and ML-DSA**. If you switch between them, update your ML-DSA clients with the response public key shown for the new configuration.
+
+Leave **Generate New ML-DSA Response Key** off to reuse the key for the selected mode. Existing RSA clients can [keep their RSA response key](deployment.md#keep-your-existing-rsa-response-key).
 
 ## Refreshing hosted ML-DSA licenses
 
@@ -61,7 +63,7 @@ Leave `LICENSE_SERVER_REQUIRE_ML_DSA` disabled online. It requires strict offlin
 ## Issuing and running offline ML-DSA packages
 
 1. Choose an [offline template](../README.md#choose-a-template). For devices already activated in Devolens, choose **Offline verification only** (v2.14 RC4 or later).
-2. Select **ML-DSA only** and **Generate Configuration**. Transfer the signed configuration privately to the server.
+2. Select **ML-DSA only**. If you want to [load files at startup](offline.md#prepare-the-site), set **Activation File Folder** under **Advanced settings**. Select **Generate Configuration** and transfer the signed configuration privately to the server.
 3. Open **Manage activations** beside the key. Choose **ML-DSA-44** and **Download file only**. For verification only, you can also use an existing signed `MLDsaV1` activation file. For floating licenses or assignments, the account owner with License Server access must download the file so Devolens includes permission for local signing. Older `MLDsaOfflineLicenseV1` files still work for those two uses.
 4. Set `LICENSE_SERVER_ADMIN_PASSWORD`, [start the server](../README.md#start-the-server) and [upload the file](offline.md#import-and-remove-license-files) on **Licenses → Import License File**. For automatic loading, place the file in the configured activation folder before startup instead.
 

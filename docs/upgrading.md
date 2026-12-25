@@ -38,6 +38,7 @@ Start v2.14 with your [existing configuration](deployment.md#existing-installati
 
 Choose **2.14 RC** in the dashboard and check **Advanced settings** before replacing the old configuration.
 
+- **Activation File Folder** starts blank. If you load files at startup, enter your existing folder, such as `licensefiles`. You can leave it blank if you only use [web uploads](offline.md#import-and-remove-license-files).
 - A new **Offline** configuration keeps checks on the local server. [Import current signed licenses](offline.md#prepare-the-site) before switching. A missing license now returns a local error.
 - **Log Retention (Days)** defaults to **90** for new configurations. Leave it blank or enter `0` to keep all history. The server deletes older key logs and feature events at startup and once an hour. [Export records you need](usage.md#exporting-activity) before shortening the period. Keeping your old configuration preserves its retention policy.
 - If you're switching from RSA assignments to ML-DSA-only online licensing, [use a separate data folder](ml-dsa.md#moving-existing-assignments-to-ml-dsa-only-online).

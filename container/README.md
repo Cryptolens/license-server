@@ -27,7 +27,9 @@ On the [License Server page](https://app.cryptolens.io/Extensions/LicenseServer?
 
 To check devices already activated in Devolens, choose **Offline verification only** and match the file's signature with **RSA** or [**ML-DSA only**](https://github.com/Cryptolens/license-server/blob/master/docs/ml-dsa.md#issuing-and-running-offline-ml-dsa-packages). To manage both floating licenses and local assignments, choose **Offline floating licenses, named users and node-locked devices**. For offline use, set **Maximum license file age (days)** to at least 1 under **Advanced settings**.
 
-Select **Generate Configuration**. Create `site/licenses/` beside `compose.yaml` for the volume mount. It can stay empty. Choose **one** configuration source for the server.
+For web uploads, leave **Activation File Folder** blank. To load licenses at startup, set it to `licensefiles` under **Advanced settings**. Select **Generate Configuration**.
+
+Create `site/licenses/` beside `compose.yaml` for the volume mount. It can stay empty. Choose **one** configuration source for the server.
 
 - **Environment variable.** Select **Copy configuration string** and set `cryptolens_configurationstring` in the Compose environment to that value. You can use a deployment secret or the terminal commands below.
 - **File.** Expand **Configuration file and installation instructions**, select **Download configuration file** and save it as `site/license-server-config.txt`. Leave `cryptolens_configurationstring` empty or unset so Compose uses the file. Check [file permissions](#site-settings-and-updates).
@@ -65,7 +67,7 @@ Start Compose from this same terminal. Use a deployment secret for subsequent co
 The **Online reverse proxy** requires no license files. For offline use, [download a signed `.skm` file](https://github.com/Cryptolens/license-server/blob/master/docs/offline.md#prepare-the-site) for each license. Choose how you want to load it.
 
 - **Upload through the web interface (recommended).** Set `LICENSE_SERVER_ADMIN_PASSWORD` in the Compose environment before starting the container. After startup, open **Licenses → Import License File**, choose the file, enter the administrator password and click **Import**. The `license-data` volume keeps uploads across restarts. To update a license, upload a more recently signed file.
-- **Load from a folder.** For automated deployments, keep the default activation folder and put the files in `site/licenses/` before startup. Replace these files on the host and restart the container to load changes. For the same license, [files in the activation folder take priority over uploads](https://github.com/Cryptolens/license-server/blob/master/docs/offline.md#import-and-remove-license-files).
+- **Load from a folder.** If you set **Activation File Folder** to `licensefiles`, put the files in `site/licenses/` before startup. Replace these files on the host and restart the container to load changes. For the same license, [files in the activation folder take priority over uploads](https://github.com/Cryptolens/license-server/blob/master/docs/offline.md#import-and-remove-license-files).
 
 Set `LICENSE_SERVER_ADMIN_PASSWORD` to manage named assignments even if you load licenses from a folder.
 
@@ -128,7 +130,7 @@ cd license-server
 
 - **Configuration file.** With the deployment variable unset or empty, Compose reads `site/license-server-config.txt`. Keep the file private and readable by container user ID `1654`. On Linux, `chmod 600 site/license-server-config.txt`, `setfacl -m u:1654:x site` and `setfacl -m u:1654:r site/license-server-config.txt` grant that access. For restricted license files, run `setfacl -R -m u:1654:rX site/licenses`.
 - **Renewal and ports.** After updating a deployment secret, run `docker compose up -d`. After replacing a signed file, run `docker compose up -d --force-recreate`. An invalid or expired signed value stops the server. To change the host port, set `LICENSE_SERVER_PORT` before starting.
-- **Activation folder.** Both the default `licensefiles` folder and `/licenses` read files mounted from `site/licenses/`. Web uploads stay in the database on the `license-data` volume.
+- **Activation folder.** Both `licensefiles` and `/licenses` point to `site/licenses/` on the host. If you leave **Activation File Folder** blank, the server skips this folder at startup. Web uploads stay in the database on the `license-data` volume.
 - **Updates and storage.** Run one instance per license pool. Stop it with `docker compose stop`, extract the next verified bundle into the same folder, load its image, and start again. The named volume keeps the cache and `license-service.sqlite`, including floating leases and their expiry, user and device assignments, activity history and counter balances. Keep the volume during upgrades. Running `docker compose down -v` deletes it.
 - **Moving from v2.13?** Follow the [migration guide](https://github.com/Cryptolens/license-server/blob/master/docs/upgrading.md) before starting the container.
 

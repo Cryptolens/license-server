@@ -4,7 +4,7 @@
 
 ## Usage-based licensing offline
 
-Use a license counter when the whole team shares a balance. Use a machine counter when each assigned device has its own allowance.
+Every offline template supports usage-based licensing, including **Offline verification only**. Use a license counter when the whole team shares a balance. Use a machine counter when each assigned device has its own allowance.
 
 [Prepare an offline installation](offline.md#prepare-the-site) and load a current signed license. Applications can use the following Data API methods on the local server.
 
@@ -18,6 +18,8 @@ Use a license counter when the whole team shares a balance. Use a machine counte
 Pass `ProductId` and `Key` for both scopes, and `MachineCode` for machine counters. Add returns the object ID. Increment and Decrement accept the ID or name and an `IntValue` amount. With `EnableBound=true`, the resulting value must be at or below `Bound` for an increment, or at or above it for a decrement. If the request is denied, the balance stays at its previous value.
 
 The server initializes each license counter from its signed value and each new local counter from the application's opening value. SQLite preserves balances across restarts and license reimports.
+
+For example, to give a customer 1,000 prepaid credits, create a data object named `credits` on the license key in Devolens. Set its integer value to `1000`, then download and import the signed license file. Before each operation, call `DecrementIntValueToKey` on the local server with the product ID, license key, `Name=credits`, `IntValue=1`, `EnableBound=true` and `Bound=0`. Proceed only if the server returns `Result=0`.
 
 ## Resetting a license counter
 

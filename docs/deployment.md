@@ -72,7 +72,7 @@ On v2.14 or later, you can use the downloaded file when transferring the configu
 ./LicenseServer -config-file /path/to/license-server-config.txt
 ```
 
-For offline use, [choose how to load the licenses](offline.md#prepare-the-site). Set `LICENSE_SERVER_ADMIN_PASSWORD` before startup to upload files on **Licenses**, or place the files in the activation folder. Create any configured folder before launching, even if you leave it empty.
+For offline use, [choose how to load the licenses](offline.md#prepare-the-site). To upload files on **Licenses**, set `LICENSE_SERVER_ADMIN_PASSWORD` before startup. To load files automatically, set **Activation File Folder** in the dashboard before generating the configuration. Create the specified folder before launching the server.
 
 ## Running the license server as a service
 
